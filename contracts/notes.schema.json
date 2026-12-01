@@ -1,0 +1,87 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version","window_start_ts","window_end_ts","coverage","key_points","definitions","emphasis","todos","prequestion"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0" },
+    "window_start_ts": { "type": "number", "minimum": 0 },
+    "window_end_ts":   { "type": "number", "minimum": 0 },
+    "coverage": { "type": "string", "enum": ["full","partial","sparse","empty"] },
+    "key_points":  { "type": "array", "maxItems": 5, "items": { "$ref": "#/definitions/point" } },
+    "definitions": { "type": "array", "maxItems": 3, "items": { "$ref": "#/definitions/definition" } },
+    "emphasis":    { "type": "array", "maxItems": 2, "items": { "$ref": "#/definitions/emphasis" } },
+    "todos":       { "type": "array", "maxItems": 2, "items": { "$ref": "#/definitions/todo" } },
+    "prequestion": { "type": "array", "maxItems": 3, "items": { "$ref": "#/definitions/prequestion" } }
+  },
+  "definitions": {
+    "ts": { "type": "number", "minimum": 0 },
+    "point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","text","evidence","keywords","start_ts","end_ts"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^kp_(0[1-9]|1[0-2])$" },
+        "text": { "type": "string", "minLength": 10, "maxLength": 60 },
+        "evidence": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "keywords": { "type": "array", "minItems": 2, "maxItems": 5,
+                      "items": { "type": "string", "minLength": 1, "maxLength": 8 } },
+        "start_ts": { "$ref": "#/definitions/ts" },
+        "end_ts":   { "$ref": "#/definitions/ts" }
+      }
+    },
+    "definition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","term","statement","formula_or_latex","evidence","start_ts","end_ts"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^df_(0[1-9]|10)$" },
+        "term": { "type": "string", "minLength": 2, "maxLength": 20 },
+        "statement": { "type": "string", "minLength": 10, "maxLength": 80 },
+        "formula_or_latex": { "type": ["string","null"], "maxLength": 120 },
+        "evidence": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "start_ts": { "$ref": "#/definitions/ts" },
+        "end_ts":   { "$ref": "#/definitions/ts" }
+      }
+    },
+    "emphasis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","text","marker","evidence","start_ts","end_ts"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^em_(0[1-9]|10)$" },
+        "text": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "marker": { "type": "string", "enum": ["repeat","slow","explicit","board"] },
+        "evidence": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "start_ts": { "$ref": "#/definitions/ts" },
+        "end_ts":   { "$ref": "#/definitions/ts" }
+      }
+    },
+    "todo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","text","due_hint","evidence","start_ts","end_ts"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^td_(0[1-9]|10)$" },
+        "text": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "due_hint": { "type": ["string","null"], "maxLength": 20 },
+        "evidence": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "start_ts": { "$ref": "#/definitions/ts" },
+        "end_ts":   { "$ref": "#/definitions/ts" }
+      }
+    },
+    "prequestion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","text","basis","evidence","start_ts","end_ts"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^pq_(0[1-9]|10)$" },
+        "text": { "type": "string", "minLength": 6, "maxLength": 30 },
+        "basis": { "type": "string", "enum": ["student_asked","teacher_hinted","knowledge_point"] },
+        "evidence": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "start_ts": { "$ref": "#/definitions/ts" },
+        "end_ts":   { "$ref": "#/definitions/ts" }
+      }
+    }
+  }
+}

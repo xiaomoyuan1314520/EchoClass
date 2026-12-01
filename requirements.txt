@@ -1,0 +1,10 @@
+# 运行环境：Python 3.10+（当前验证于 3.14.7）
+# client 使用 openai 官方 SDK；pipeline / scheduler 仍基于标准库实现。
+jsonschema>=4.20,<5
+openai>=1.40,<2
+jieba>=0.42,<1
+genanki>=0.13,<1
+prometheus_client>=0.20,<1
+
+# 可选（按需）：
+# pyyaml>=6.0         # 想改用 YAML 配置文件时（当前配置为 JSON）

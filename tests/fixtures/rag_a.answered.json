@@ -1,0 +1,27 @@
+{
+  "schema_version": "1.0",
+  "status": "answered",
+  "answer_type": "definition",
+  "answer": "a 决定抛物线开口方向：a 大于零开口向上，a 小于零开口向下。所以在顶点式 y=a(x-h)^2+k 里，先看 a 的符号就能判断图像朝哪边开。",
+  "citations": [
+    {
+      "slice_id": "S3",
+      "start_ts": 135.0,
+      "end_ts": 141.6,
+      "time_label": "00:02:15~00:02:21",
+      "quote": "a 决定开口方向，a 大于零开口向上，a 小于零开口向下",
+      "relation": "direct"
+    },
+    {
+      "slice_id": "S1",
+      "start_ts": 128.0,
+      "end_ts": 131.2,
+      "time_label": "00:02:08~00:02:11",
+      "quote": "我们来看二次函数的顶点式",
+      "relation": "supporting"
+    }
+  ],
+  "missing": null,
+  "conflict": false,
+  "followups": ["a 等于零的时候图像会变成什么样？", "顶点坐标怎么从这个式子里直接读出来？"]
+}

@@ -1,0 +1,40 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version","card_count","cards","coverage"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0" },
+    "card_count": { "type": "integer", "minimum": 0, "maximum": 20 },
+    "cards": { "type": "array", "maxItems": 20, "items": { "$ref": "#/definitions/card" } },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sufficient","covered_refs","uncovered_refs","shortfall_reason"],
+      "properties": {
+        "sufficient": { "type": "boolean" },
+        "covered_refs": { "type": "array", "items": { "type": "string", "pattern": "^(kp|df|em|td)_[0-9]{2}$" } },
+        "uncovered_refs": { "type": "array", "items": { "type": "string", "pattern": "^(kp|df|em|td)_[0-9]{2}$" } },
+        "shortfall_reason": { "type": ["string","null"], "maxLength": 120 }
+      }
+    }
+  },
+  "definitions": {
+    "card": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","type","front","back","difficulty","note_ref","evidence","start_ts","end_ts"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^c(0[1-9]|1[0-9]|20)$" },
+        "type": { "type": "string", "enum": ["definition","formula","procedure","discrimination","emphasis","assignment"] },
+        "front": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "back": { "type": "string", "minLength": 15, "maxLength": 120 },
+        "difficulty": { "type": "string", "enum": ["easy","medium","hard"] },
+        "note_ref": { "type": "string", "pattern": "^(kp|df|em|td)_[0-9]{2}$" },
+        "evidence": { "type": "string", "minLength": 8, "maxLength": 60 },
+        "start_ts": { "type": "number", "minimum": 0 },
+        "end_ts": { "type": "number", "minimum": 0 }
+      }
+    }
+  }
+}

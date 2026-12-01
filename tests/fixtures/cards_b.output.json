@@ -1,0 +1,45 @@
+{
+  "schema_version": "1.0",
+  "card_count": 3,
+  "cards": [
+    {
+      "id": "c01",
+      "type": "formula",
+      "front": "这节课给出的二次函数表达式是哪种形式？",
+      "back": "顶点式 y=a(x-h)^2+k，可以直接读出顶点。",
+      "difficulty": "easy",
+      "note_ref": "kp_01",
+      "evidence": "顶点式 y=a(x-h)^2+k 可直接读出顶点",
+      "start_ts": 128.0,
+      "end_ts": 131.2
+    },
+    {
+      "id": "c02",
+      "type": "assignment",
+      "front": "这次作业要完成课本哪几道题？",
+      "back": "课本第四十二页第三题和第五题。",
+      "difficulty": "easy",
+      "note_ref": "td_01",
+      "evidence": "课本第四十二页第三题、第五题，下周一交",
+      "start_ts": 144.0,
+      "end_ts": 149.3
+    },
+    {
+      "id": "c03",
+      "type": "assignment",
+      "front": "这次作业的提交时间提示是什么？",
+      "back": "笔记记录的提交提示是下周一交。",
+      "difficulty": "easy",
+      "note_ref": "td_01",
+      "evidence": "课本第四十二页第三题、第五题，下周一交",
+      "start_ts": 144.0,
+      "end_ts": 149.3
+    }
+  ],
+  "coverage": {
+    "sufficient": false,
+    "covered_refs": ["kp_01", "td_01"],
+    "uncovered_refs": [],
+    "shortfall_reason": "笔记仅 2 条，最多可生成 6 张，本次输出 3 张"
+  }
+}

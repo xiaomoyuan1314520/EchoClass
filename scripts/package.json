@@ -1,0 +1,11 @@
+{
+  "name": "echoclass-schema-types",
+  "version": "0.0.0",
+  "private": true,
+  "scripts": {
+    "gen-types": "node gen_types.mjs"
+  },
+  "devDependencies": {
+    "json-schema-to-typescript": "16.0.0"
+  }
+}

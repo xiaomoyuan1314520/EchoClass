@@ -1,0 +1,112 @@
+# EchoClass · 提示词与调用契约
+
+面向听障学生的课堂实时语义重构系统。本仓库包含**提示词层 + 调用契约 + 校验器 + ASR 采集层 + 窗口调度层**，
+不含前端渲染实现（由后续开发接手）。
+
+```
+EchoClass/
+├─ prompts/                     三份可直接粘贴的系统提示词（v2 定稿）
+│   ├─ 01-realtime-semantic-recon.md    流式窗口 → 结构化笔记 JSON
+│   ├─ 02-post-class-rag.md             课后追问 → 带时间戳回链的答案
+│   └─ 03-review-cards.md               整课笔记 → Anki 问答卡片
+├─ config/
+│   ├─ dev.json                 开发阶段：云端 OpenAI 兼容接口 + 环境变量鉴权
+│   └─ dcu.json                 交付阶段：本地 vLLM + 字面量占位 Key
+├─ app/
+│   ├─ settings.py              配置装载（profile ⇄ endpoint）
+│   ├─ client.py                唯一的模型调用层（chat_json / transcribe_chunk）
+│   ├─ audio_source.py          PCM/VAD 分块（不感知窗口）
+│   ├─ asr.py                   segment 队列、跨窗去重与统计
+│   ├─ scheduler.py             节拍、预算选段、水位线与降级横幅
+│   ├─ payload.py               三份提示词的输入格式拼装
+│   ├─ prompts.py               提示词装载 + 硬编码地址守卫
+│   ├─ validators.py            R / G / C 规则的可执行实现
+│   └─ pipeline.py              三用途流水线（含"校验失败回灌重试"）
+└─ tests/
+    ├─ fixtures/                每份提示词的输入/输出样例
+    ├─ test_contracts.py        18 条契约测试
+    ├─ test_asr.py              ASR 采集与去重测试
+    ├─ test_scheduler.py        窗口调度与降级可见测试
+    └─ run_all.py               汇总测试入口
+```
+
+## 迁移约定（交付阶段只改配置）
+
+| | dev | dcu |
+|---|---|---|
+| base_url | 云端兼容接口 | 本地 vLLM |
+| api_key | `DASHSCOPE_API_KEY` 环境变量 | 字面量 `EMPTY` |
+| 切换方式 | `ECHOCLASS_PROFILE=dev`（默认） | `ECHOCLASS_PROFILE=dcu` |
+
+DCU 离线环境需要预下载 `openai` / `jsonschema` / `jieba` / `genanki` / `prometheus_client` 及其依赖 wheel，再离线安装；版本范围以 `requirements.txt` 为准。
+
+业务代码中：
+
+- 不出现任何具体地址、厂商名、模型名 → `tests/test_prompts_are_portable` 与 `test_profiles_only_differ_in_config` 守护；
+- 只调 `pipeline.recon_window / answer_question / build_cards`；
+- Key 缺失时抛 `DegradedMode`，`pipeline` 把它转成 `PipelineResult.message` 的直接展示文案，不抛崩、不静默。
+
+## 跑测试
+
+```bash
+python tests/run_all.py          # 全部通过才算可交付
+```
+
+无第三方依赖（标准库 urllib 实现 HTTP）。如需更强的 schema 校验，可选装 `jsonschema`，
+把 `prompts/*.md` 里的 JSON Schema 块直接喂给它做二次校验。
+
+## 三份提示词与校验器的对应关系
+
+| 用途 | 提示词 | 校验函数 | 后校验规则 |
+|---|---|---|---|
+| 实时语义重构 | `01-realtime-semantic-recon.md` | `validate_notes(raw_input, obj)` | R1~R10 |
+| 课后 RAG 追问 | `02-post-class-rag.md` | `validate_rag(slices_text, obj)` | G1~G12 |
+| 复习卡片 | `03-review-cards.md` | `validate_cards(notes, obj)` | C1~C12 |
+
+校验器分两档：
+
+- **errors**：机器可判定（evidence 子串命中、时间戳来源、id 序列、数量上限、固定拒答句式、
+  正面泄题、挖空语法、排序…）→ 直接卡住并触发一次回灌重试；
+- **warnings**：语义级、机器判不准（是否真的没编造、难度是否贴切、coverage=full 是否成立、
+  汉字重合率偏高…）→ 只记录，交给灰度比对或人工抽检。
+
+## 交给 Code Buddy 的待实现清单
+
+1. ~~**ASR 流**：把麦克风/PCM 切块送 `OpenAIClient.transcribe_chunk`，维护带时间戳的 segment 队列；
+   注意 30 秒滚动窗口的推进与跨窗口去重（提示词已声明"本窗口不跨窗去重"，去重应在上游做）。~~
+   已完成：`app/audio_source.py` 做 VAD/静音分块（无 VAD 退化为固定 5 秒，不感知窗口）；`app/asr.py` 生成真实时间戳 segment，在采集层做单向尾部→头部边界去重（90 秒 / 256 条观察窗），缺 Key 与接口错误走 `DegradedNotice` 和 `stats()`，不抛崩、不静默。`speaker` 恒为空，由 `payload.compose_window_input` 省略说话人前缀。窗口边界取选中片段的 min start / max end，留给第 2 步调度层。
+2. ~~**窗口调度**：每 30 秒取尾部窗口，调 `pipeline.recon_window`，把 `PipelineResult.data` 直推前端；
+   `ok=False` 时用 `PipelineResult.message` 做降级横幅。~~
+   已完成：`app/scheduler.py` 的 `tick(now_ts, force=False)` 按节拍返回窗口；按 `Segment.seq` 升序取前缀，任一时间/字数预算先到即停，窗口边界仍取选中段 min start / max end。`watermark` 成功才推进；连续失败达到 3 次且字符积压超 3 倍预算才丢最新窗口之前的前缀，`dropped_segments` 暴露丢弃内容；正常积压逐窗排空，空 tick 不占节拍。`PipelineResult.reason` 映射 `Banner.level`，`report.errors` 写入 200 条有界日志。`compose_rag_input` 与 `compose_window_input` 已统一省略空/未知说话人前缀。
+3. **前端渲染**：按 schema 渲染五类卡片；`coverage` 与 `prequestion.basis` 可直接驱动 UI 状态。
+4. ~~**RAG 检索**：`slices` 超过 60 条或 6000 字时按提示词【检索裁剪规则】在服务端预裁剪，
+   把裁剪结果作为 `slices` 传入 `pipeline.answer_question`（提示词内的裁剪规则是兜底，不是主路径）。~~
+   已完成：`app/retrieval.py` 的 `select_slices(question, notes, slices)` 是纯函数，按 jieba 分词做字面重叠，严格对齐提示词 1~5 步；`RetrievalResult` 暴露 `selected` 与 `debug(matched_notes / matched_slice_ids / total_slices / total_chars / kept_chars / bypass)`，服务端预裁剪永不交空集：零命中走 L1 单字动作词宽松召回与 L2 最近/字符共现降级；`not_found` 仅用于观测与 debug，prompts/02 规则 5 的 not_covered 由模型依据切片内容自行判断。`jieba` 在模块导入时预热一次，首个请求不再承担建词典开销。`pipeline.answer_question(..., pretrim=True)` 默认先裁剪再拼 `compose_rag_input`，裁剪逻辑不写在 pipeline 内。引入 `jieba>=0.42,<1` 是因为它是社区成熟中文分词方案，避免自造 tokenizer；DCU 需预下载 wheel。
+5. ~~**卡片导出**：`cards[].id` 作 Anki GUID、`note_ref` 作 tag，重复生成不会产生重复卡片。~~
+   已完成：`app/anki.py` 用 `genanki.guid_for(lesson_id, card.id)` 生成稳定 GUID，同一课重跑不重复；tags 含 `note_ref` 与 `type`；front/back 为两字段，`time_label` 由 `start_ts/end_ts` 换算后放第三字段，不进入复习模板。空 cards 直接抛 `ValueError`。DCU 离线需预下载 `genanki` wheel。
+6. ~~**观测**：记录 `PipelineResult.attempts`、`report.errors` 频次，作为提示词迭代的输入。~~
+   已完成：`app/metrics.py` 用 `prometheus_client` 的 `CollectorRegistry` + `generate_latest()` 导出文本指标，不起 HTTP server；记录由调用方在拿到结果后调用，scheduler / pipeline / asr 保持纯净。DCU 迁移、线程模型、已知限制与一键验收见 `DELIVERY.md`。
+
+## 前端接入
+
+- `contracts/notes.schema.json` → 实时窗口页，对应 `Notes`；五组 sections 固定顺序为 `key_points` / `definitions` / `emphasis` / `todos` / `prequestion`。
+- `contracts/rag.schema.json` → 课后追问页，对应 `Rag`。
+- `contracts/cards.schema.json` → 复习卡片页，对应 `Cards`。
+- `contracts/index.d.ts` 由 `node scripts/gen_types.mjs` 从三份 schema 生成；改 schema 后必须重跑并提交。生成器启用 `ignoreMinAndMaxItems`，`maxItems` 只写进 JSDoc，前端不要当作无长度约束使用。
+- `WindowResult.banners[].level` 只传语义 token：`degraded` / `error` / `dropped`；前端自行映射样式，不传颜色值或 CSS。
+
+## 为什么没有现成方案
+
+先找现成方案：结构判断直接用 `jsonschema` Draft7；模型调用已换 `openai` 官方 SDK；`contracts/*.json` 由 `python scripts/extract_schemas.py` 从 `prompts/*.md` 抽取，`test_schemas_match_prompts` 防止提示词与 schema 漂移。仍自研的只剩：
+
+- `app/retrieval.py` 的裁剪编排：`jieba` 负责分词，但提示词 1~5 步的时间窗、字数/条数预算与邻居回补是业务规则，无现成方案。
+- `validators.py` 的跨字段规则：evidence 子串命中、时间戳来源、id 序列、覆盖度一致性等 schema 表达不了，只能自研。
+- `app/scheduler.py` / `asr.py`：节拍、水位线、去重、积压淘汰是业务编排，没有现成替代。
+- viewmodel / TS 类型：已由 schema 生成，不自研；`contracts/index.d.ts` 是交付产物，改 schema 后重跑 `node scripts/gen_types.mjs`。
+
+## 已知取舍
+
+- 提示词里三处示例为了让校验器可跑通都收敛成了短样例（`card_count=4/3`、`sufficient=false`），
+  真实运行时按【数量与选择规则】输出 10~20 张。
+- `C4 / G4 / G10`（是否编造、是否有外部知识）依赖语义判断，校验器只给 warning，
+  不假装能机器证明。

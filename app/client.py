@@ -1,0 +1,168 @@
+"""模型调用层：唯一允许知道 base_url / api_key / model_name 的地方。
+
+业务代码只调 LLMClient.chat_json(...) 与 ASRClient.transcribe_chunk(...)，
+拿到的已经是校验过的 dict / 文本；地址与凭据全部来自 Settings。
+底层统一使用 openai 官方 SDK，但对外接口保持不变。
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from openai import (
+    APIConnectionError,
+    APIError,
+    APIStatusError,
+    APITimeoutError,
+    OpenAI,
+)
+
+from .settings import Endpoint
+
+DEGRADED_LLM = "语义重构服务暂不可用（未配置访问凭据），已切换为纯字幕模式，笔记与复习功能稍后恢复。"
+DEGRADED_ASR = "语音识别服务暂不可用（未配置访问凭据），已暂停转写。"
+
+
+class DegradedMode(RuntimeError):
+    """凭据缺失，走降级提示而不是崩溃。"""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.user_message = message
+
+
+class ApiError(RuntimeError):
+    def __init__(self, status: int, body: str):
+        super().__init__(f"HTTP {status}: {body[:400]}")
+        self.status = status
+        self.body = body
+
+
+_FENCE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.S)
+
+
+def extract_json(text: str) -> dict:
+    """把模型输出收敛成 dict：剥围栏、取首尾花括号、解析。"""
+    cleaned = _FENCE.sub("", text).strip()
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start == -1 or end <= start:
+        raise ValueError(f"输出中找不到 JSON 对象: {text[:120]!r}")
+    return json.loads(cleaned[start:end + 1])
+
+
+@dataclass
+class ChatOptions:
+    temperature: float = 0.2
+    max_tokens: int = 1200
+    max_retries: int = 2
+    json_mode: bool = True
+
+
+def _map_sdk_error(exc: APIError) -> ApiError:
+    if isinstance(exc, APIStatusError):
+        body = "" if exc.body is None else str(exc.body)
+        return ApiError(exc.status_code, body)
+    if isinstance(exc, (APIConnectionError, APITimeoutError)):
+        return ApiError(0, str(exc))
+    return ApiError(0, str(exc))
+
+
+class OpenAIClient:
+    """OpenAI 兼容协议调用层，底层使用官方 SDK。"""
+
+    def __init__(self, endpoint: Endpoint, timeout: float = 20.0):
+        self.endpoint = endpoint
+        self.timeout = timeout
+        self._sdk = OpenAI(
+            base_url=endpoint.base_url,
+            api_key=endpoint.api_key or "EMPTY",
+            timeout=timeout,
+            max_retries=0,
+        )
+
+    def _require_key(self, degraded_message: str) -> None:
+        if not self.endpoint.has_key:
+            env_hint = f"（请配置环境变量 {self.endpoint.api_key_env}）" if self.endpoint.api_key_env else ""
+            raise DegradedMode(f"{degraded_message}{env_hint}")
+
+    # ---- 文本 / JSON ----------------------------------------------
+    def chat(self, messages: list[dict], opts: ChatOptions | None = None) -> str:
+        opts = opts or ChatOptions()
+        self._require_key(DEGRADED_LLM)
+        payload: dict[str, Any] = {
+            "model": self.endpoint.model_name,
+            "messages": messages,
+            "temperature": opts.temperature,
+            "max_tokens": opts.max_tokens,
+        }
+        if opts.json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        try:
+            response = self._sdk.chat.completions.create(**payload)
+        except APIError as exc:
+            raise _map_sdk_error(exc) from exc
+        try:
+            return response.choices[0].message.content or ""
+        except (AttributeError, KeyError, IndexError, TypeError) as exc:
+            raise ApiError(0, f"响应结构异常: {str(response)[:400]}") from exc
+
+    def chat_json(self, system_prompt: str, user_content: str,
+                  opts: ChatOptions | None = None) -> dict:
+        """返回已解析的 JSON；解析失败时带错误信息重试一次。"""
+        opts = opts or ChatOptions()
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ]
+        last_error: Exception | None = None
+        for attempt in range(opts.max_retries + 1):
+            text = self.chat(messages, opts)
+            try:
+                return extract_json(text)
+            except (ValueError, json.JSONDecodeError) as exc:
+                last_error = exc
+                messages = [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content},
+                    {"role": "assistant", "content": text},
+                    {"role": "user", "content": "上一条输出不是合法 JSON，或缺少必填字段。请只重新输出一个纯 JSON 对象，不要任何解释与代码围栏。"},
+                ]
+        raise ApiError(0, f"模型连续返回非 JSON 输出: {last_error}")
+
+    # ---- 语音识别 --------------------------------------------------
+    def transcribe_chunk(self, wav_path: str | Path, language: str = "zh") -> str:
+        """单块音频转写（官方 SDK /audio/transcriptions）。"""
+        self._require_key(DEGRADED_ASR)
+        wav_path = Path(wav_path)
+        try:
+            with wav_path.open("rb") as handle:
+                response = self._sdk.audio.transcriptions.create(
+                    model=self.endpoint.model_name,
+                    file=handle,
+                    language=language,
+                )
+        except APIError as exc:
+            raise _map_sdk_error(exc) from exc
+        try:
+            return str(response.text or "")
+        except AttributeError as exc:
+            raise ApiError(0, f"响应结构异常: {str(response)[:400]}") from exc
+
+
+def build_clients(endpoint_llm: Endpoint, endpoint_asr: Endpoint,
+                  timeout: float = 20.0) -> tuple[OpenAIClient, OpenAIClient]:
+    """返回 (llm_client, asr_client)。两者共用同一套接口，只换 endpoint。"""
+    return OpenAIClient(endpoint_llm, timeout), OpenAIClient(endpoint_asr, timeout)
+
+
+def safe_call(fn, *args, fallback: str = "", **kwargs) -> str:
+    """业务层的降级包装：凭据缺失或接口异常时返回可展示的提示文案。"""
+    try:
+        return fn(*args, **kwargs)
+    except DegradedMode as exc:
+        return exc.user_message
+    except ApiError:
+        return fallback or "模型服务暂时不可用，请稍后重试。"

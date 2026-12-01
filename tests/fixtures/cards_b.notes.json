@@ -1,0 +1,21 @@
+{
+  "key_points": [
+    {
+      "id": "kp_01",
+      "text": "顶点式 y=a(x-h)^2+k 可直接读出顶点",
+      "start_ts": 128.0,
+      "end_ts": 131.2
+    }
+  ],
+  "definitions": [],
+  "emphasis": [],
+  "todos": [
+    {
+      "id": "td_01",
+      "text": "课本第四十二页第三题、第五题，下周一交",
+      "due_hint": "下周一",
+      "start_ts": 144.0,
+      "end_ts": 149.3
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+"""汇总运行契约、SDK、检索、Anki、观测、schema、TS 类型、校验器回归、ASR、调度与端到端冒烟测试。
+
+运行： python tests/run_all.py
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent))
+
+import test_anki  # noqa: E402
+import test_asr  # noqa: E402
+import test_client_sdk  # noqa: E402
+import test_contracts  # noqa: E402
+import test_e2e_smoke  # noqa: E402
+import test_metrics  # noqa: E402
+import test_retrieval  # noqa: E402
+import test_scheduler  # noqa: E402
+import test_schemas  # noqa: E402
+import test_types  # noqa: E402
+import test_validator_regressions  # noqa: E402
+
+
+def main() -> int:
+    failures = (test_contracts.main() + test_client_sdk.main()
+                + test_retrieval.main() + test_anki.main()
+                + test_metrics.main() + test_schemas.main()
+                + test_validator_regressions.main() + test_types.main()
+                + test_asr.main() + test_scheduler.main()
+                + test_e2e_smoke.main())
+    status = "全部通过" if failures == 0 else f"{failures} 个套件失败"
+    print(f"\nrun_all: {status}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

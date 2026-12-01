@@ -1,0 +1,10 @@
+{
+  "schema_version": "1.0",
+  "status": "not_covered",
+  "answer_type": "meta",
+  "answer": "这节课没讲到。这节课的内容是二次函数顶点式、a 的符号与开口方向，以及课本第四十二页的作业，没有出现判别式。",
+  "citations": [],
+  "missing": "全篇切片未出现「判别式」相关内容",
+  "conflict": false,
+  "followups": ["这节课讲的 a 的符号判断和判别式有关系吗？"]
+}

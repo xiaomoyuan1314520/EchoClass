@@ -1,0 +1,19 @@
+{
+  "schema_version": "1.0",
+  "status": "partial",
+  "answer_type": "meta",
+  "answer": "课堂只提到下节课讲导数，没有展开讲导数是什么。其余部分这节课没讲到。",
+  "citations": [
+    {
+      "slice_id": "S9",
+      "start_ts": 150.0,
+      "end_ts": 152.0,
+      "time_label": "00:02:30~00:02:32",
+      "quote": "下节课我们讲导数",
+      "relation": "direct"
+    }
+  ],
+  "missing": "课堂仅提及「导数」名称，未给出定义或内容",
+  "conflict": false,
+  "followups": []
+}

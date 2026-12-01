@@ -1,0 +1,167 @@
+"""PCM/VAD 分块适配器：只产出带真实时间戳的音频块，不感知任何窗口概念。
+
+- 分块按静音/VAD 切，目标 0.5~8 秒；没有 VAD 时退化为固定 5 秒。
+- 时间原点取首帧到达时刻，使用单调时钟；断流重连不重置原点。
+- v1 单麦克风无声道分离，speaker 恒为空。
+"""
+from __future__ import annotations
+
+import tempfile
+import time
+import wave
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+DEFAULT_SAMPLE_RATE = 16000
+DEFAULT_SAMPLE_WIDTH = 2
+DEFAULT_CHANNELS = 1
+
+
+@dataclass(frozen=True)
+class AudioChunk:
+    chunk_id: str
+    start_ts: float
+    end_ts: float
+    speaker: str
+    wav_path: Path
+
+
+@dataclass(frozen=True)
+class VadConfig:
+    min_chunk: float = 0.5
+    max_chunk: float = 8.0
+    silence_threshold: int = 256
+    silence_run: float = 0.2
+    sample_rate: int = DEFAULT_SAMPLE_RATE
+    sample_width: int = DEFAULT_SAMPLE_WIDTH
+    channels: int = DEFAULT_CHANNELS
+
+
+class AudioSource:
+    """把连续 PCM 帧切成 AudioChunk。
+
+    帧按到达顺序喂入；时间戳是相对首帧到达时刻的单调秒数。
+    """
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic,
+                 vad: VadConfig | None = None,
+                 fallback_chunk: float = 5.0,
+                 speaker: str = "") -> None:
+        self._clock = clock
+        self._vad = vad
+        self._fallback_chunk = fallback_chunk
+        self._speaker = speaker
+        self._origin: float | None = None
+        self._buffer = bytearray()
+        self._chunk_start: float | None = None
+        self._silence_start: float | None = None
+        self._seq = 0
+        self._tmp = tempfile.TemporaryDirectory(prefix="echoclass_pcm_")
+        self._dir = Path(self._tmp.name)
+        self._sample_rate = vad.sample_rate if vad else DEFAULT_SAMPLE_RATE
+        self._sample_width = vad.sample_width if vad else DEFAULT_SAMPLE_WIDTH
+        self._channels = vad.channels if vad else DEFAULT_CHANNELS
+
+    @property
+    def speaker(self) -> str:
+        return self._speaker
+
+    def _now(self) -> float:
+        now = self._clock()
+        if self._origin is None:
+            self._origin = now
+        return now - self._origin
+
+    def _frame_duration(self, frame: bytes) -> float:
+        unit = self._sample_width * self._channels
+        if unit <= 0 or self._sample_rate <= 0:
+            return 0.0
+        return (len(frame) / unit) / self._sample_rate
+
+    def _is_silence(self, frame: bytes) -> bool:
+        if not frame:
+            return True
+        if self._vad is None or self._sample_width != 2:
+            return not any(frame)
+        peak = 0
+        for i in range(0, len(frame) - 1, 2):
+            sample = int.from_bytes(frame[i:i + 2], "little", signed=True)
+            peak = max(peak, abs(sample))
+        return peak <= self._vad.silence_threshold
+
+    def push(self, frame: bytes, *, is_silence: bool | None = None) -> list[AudioChunk]:
+        if not frame:
+            return []
+        now = self._now()
+        frame_end = now + self._frame_duration(frame)
+        if self._chunk_start is None:
+            self._chunk_start = now
+
+        silent = self._is_silence(frame) if is_silence is None else bool(is_silence)
+        if silent:
+            if self._silence_start is None:
+                self._silence_start = now
+        else:
+            self._silence_start = None
+        self._buffer.extend(frame)
+
+        duration = frame_end - self._chunk_start
+        should_emit = False
+        end_ts = frame_end
+        eps = 1e-9
+        if self._vad is None:
+            should_emit = duration >= self._fallback_chunk - eps
+        else:
+            if (silent and duration >= self._vad.min_chunk - eps
+                    and self._silence_start is not None
+                    and now - self._silence_start >= self._vad.silence_run - eps):
+                should_emit = True
+                end_ts = max(self._chunk_start + self._vad.min_chunk, self._silence_start)
+            elif duration >= self._vad.max_chunk - eps:
+                should_emit = True
+        if not should_emit:
+            return []
+        return [self._emit(end_ts)]
+
+    def flush(self) -> list[AudioChunk]:
+        if not self._buffer:
+            return []
+        return [self._emit(self._now() + self._frame_duration(bytes(self._buffer)))]
+
+    def reconnect(self) -> None:
+        """断流重连：丢弃未完成块，但保留首帧时间原点。"""
+        self._buffer.clear()
+        self._chunk_start = None
+        self._silence_start = None
+
+    def _emit(self, end_ts: float) -> AudioChunk:
+        self._seq += 1
+        start = self._chunk_start if self._chunk_start is not None else 0.0
+        end = max(float(end_ts), start + 1e-6)
+        path = self._dir / f"chunk_{self._seq:04d}.wav"
+        with wave.open(str(path), "wb") as wav:
+            wav.setnchannels(self._channels)
+            wav.setsampwidth(self._sample_width)
+            wav.setframerate(self._sample_rate)
+            wav.writeframes(bytes(self._buffer))
+        chunk = AudioChunk(
+            chunk_id=f"c{self._seq:04d}",
+            start_ts=start,
+            end_ts=end,
+            speaker=self._speaker,
+            wav_path=path,
+        )
+        self._buffer.clear()
+        self._chunk_start = None
+        self._silence_start = None
+        return chunk
+
+    def close(self) -> None:
+        self._tmp.cleanup()
+
+    def __enter__(self) -> AudioSource:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
