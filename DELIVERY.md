@@ -19,6 +19,8 @@
 | `genanki` | `>=0.13,<1` | `.apkg` 导出 |
 | `prometheus_client` | `>=0.20,<1` | 指标文本导出 |
 
+分片生成使云端调用次数约等于笔记条目数，成本随条目数线性增长；观测看 `cards_sub_calls_total` 与 `cards_sub_failed_total`。
+
 ## 3. 线程模型
 
 - **音频采集线程**：只做 PCM 分块、ASR 转写与 segment 入队；不调用 `WindowScheduler.tick()`。

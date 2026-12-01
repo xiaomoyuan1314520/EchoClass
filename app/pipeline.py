@@ -35,6 +35,7 @@ class PipelineResult:
     was_normalized: bool = False
     sub_calls: int = 0
     dropped_cards: int = 0
+    sub_failed: int = 0
 
     @property
     def errors(self) -> list[str]:
@@ -206,22 +207,110 @@ def _looks_like_batch_output(data: dict, note_id: str) -> bool:
     return bool(refs - {note_id})
 
 
-def _parse_shard(data: dict, entry: dict) -> list[dict]:
+@dataclass
+class _ShardOutcome:
+    cards: list[dict]
+    calls: int
+    dropped: int = 0
+    failed: bool = False
+    errors: tuple[str, ...] = ()
+
+
+def _validate_shard(data: dict, entry: dict) -> tuple[list[dict], validators.Report]:
     single = _single_notes(entry)
     normalized, _, _ = _normalize_cards(data, single)
     report = validators.validate_cards(single, normalized)
-    if not report.ok:
-        raise ValueError(report.text())
-    return [
+    cards = [
         card for card in normalized.get("cards", [])
         if isinstance(card, dict) and str(card.get("note_ref")) == entry["id"]
     ]
+    return cards, report
+
+
+def _fallback_cards(data: dict, entry: dict) -> tuple[list[dict], int]:
+    single = _single_notes(entry)
+    kept: list[dict] = []
+    dropped = 0
+    raw_cards = data.get("cards") if isinstance(data, dict) else None
+    for card in raw_cards if isinstance(raw_cards, list) else []:
+        if not isinstance(card, dict):
+            dropped += 1
+            continue
+        candidate = {
+            "schema_version": "1.0",
+            "card_count": 1,
+            "cards": [card],
+            "coverage": {
+                "sufficient": False,
+                "covered_refs": [entry["id"]],
+                "uncovered_refs": [],
+                "shortfall_reason": "单条目模式",
+            },
+        }
+        normalized, _, _ = _normalize_cards(candidate, single)
+        report = validators.validate_cards(single, normalized)
+        if report.ok and normalized.get("cards"):
+            kept.append(copy.deepcopy(normalized["cards"][0]))
+        else:
+            dropped += 1
+    return kept, dropped
+
+
+def _rescue_shard(data: dict, entry: dict, client: OpenAIClient, prompt: str,
+                  calls_used: int, max_attempts: int = 2,
+                  hint: str | None = None) -> _ShardOutcome:
+    base = _single_content(entry, hint)
+    content = base
+    errors: tuple[str, ...] = ()
+    for attempt in range(calls_used, max_attempts + 1):
+        cards, report = _validate_shard(data, entry)
+        if report.ok:
+            return _ShardOutcome(cards, calls_used)
+        errors = tuple(report.errors)
+        if attempt >= max_attempts:
+            break
+        content = (
+            f"{base}\n\n上一次输出未通过单条目校验，请只修正以下问题后重新输出完整 JSON：\n"
+            + "\n".join(f"- {message}" for message in errors[:8])
+        )
+        try:
+            data = client.chat_json(prompt, content, DEFAULT_OPTIONS["cards"])
+        except Exception as exc:  # noqa: BLE001
+            calls_used += 1
+            return _ShardOutcome([], calls_used, failed=True,
+                                 errors=(f"{type(exc).__name__}: {exc}",))
+        calls_used += 1
+
+    kept, dropped = _fallback_cards(data, entry)
+    return _ShardOutcome(kept, calls_used, dropped, failed=not kept, errors=errors)
 
 
 def _call_shard(client: OpenAIClient, prompt: str, entry: dict,
-                hint: str | None = None) -> list[dict]:
-    data = client.chat_json(prompt, _single_content(entry, hint), DEFAULT_OPTIONS["cards"])
-    return _parse_shard(data, entry)
+                hint: str | None = None, max_attempts: int = 2) -> _ShardOutcome:
+    try:
+        data = client.chat_json(prompt, _single_content(entry, hint), DEFAULT_OPTIONS["cards"])
+    except Exception as exc:  # noqa: BLE001
+        return _ShardOutcome([], 1, failed=True,
+                             errors=(f"{type(exc).__name__}: {exc}",))
+    return _rescue_shard(data, entry, client, prompt, 1, max_attempts, hint)
+
+
+def _todo_template_card(entry: dict) -> dict:
+    item = entry["item"]
+    text = str(item.get("text") or "")
+    due = str(item.get("due_hint") or "")
+    back = f"{text} {due}".strip()
+    return {
+        "id": "c01",
+        "type": "assignment",
+        "front": "这次作业要完成哪几道题，什么时候交？",
+        "back": back,
+        "difficulty": "easy",
+        "note_ref": entry["id"],
+        "evidence": text[:60],
+        "start_ts": item["start_ts"],
+        "end_ts": item["end_ts"],
+    }
 
 
 def _merge_cards(existing: list[dict], candidates: list[dict]) -> int:
@@ -271,27 +360,35 @@ def build_cards(client: OpenAIClient, notes: dict, max_attempts: int = 2) -> Pip
 
     merged: list[dict] = []
     dropped = 0
-    try:
-        merged.extend(_parse_shard(first_data, first_entry))
-    except Exception as exc:  # noqa: BLE001
-        report.warn("C0", f"单条目 {first_entry['id']} 生成失败，已跳过：{exc}")
+    sub_failed = 0
+
+    def absorb(outcome: _ShardOutcome, entry: dict, limit: int | None = None) -> None:
+        nonlocal dropped, sub_failed
+        cards = outcome.cards[:limit] if limit is not None else outcome.cards
+        dropped += outcome.dropped
+        dropped += _merge_cards(merged, cards)
+        if outcome.failed:
+            sub_failed += 1
+            detail = outcome.errors[0] if outcome.errors else "无可用卡"
+            report.warn("C0", f"单条目 {entry['id']} 生成失败，保留 {len(cards)} 张：{detail}")
+            if entry["category"] == "todos" and not cards:
+                merged.append(_todo_template_card(entry))
+
+    first_outcome = _rescue_shard(first_data, first_entry, client, prompt, 1, max_attempts)
+    sub_calls = first_outcome.calls
+    absorb(first_outcome, first_entry)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         futures = {
-            pool.submit(_call_shard, client, prompt, entry): index
+            pool.submit(_call_shard, client, prompt, entry, None, max_attempts): index
             for index, entry in enumerate(entries[1:], start=1)
         }
-        shard_results: dict[int, list[dict]] = {}
+        outcomes: dict[int, _ShardOutcome] = {}
         for future in as_completed(futures):
-            index = futures[future]
-            try:
-                shard_results[index] = future.result()
-            except Exception as exc:  # noqa: BLE001
-                entry = entries[index]
-                report.warn("C0", f"单条目 {entry['id']} 生成失败，已跳过：{exc}")
-        sub_calls += len(entries) - 1
-    for index in sorted(shard_results):
-        dropped += _merge_cards(merged, shard_results[index])
+            outcomes[futures[future]] = future.result()
+    for index in sorted(outcomes):
+        sub_calls += outcomes[index].calls
+        absorb(outcomes[index], entries[index])
 
     top_up_rounds = 0
     while len(merged) < 10 and top_up_rounds < 2 and len(entries) >= 3:
@@ -305,14 +402,16 @@ def build_cards(client: OpenAIClient, notes: dict, max_attempts: int = 2) -> Pip
             if len(merged) >= 10:
                 break
             capacity = 3 - counts[entry["id"]]
-            try:
-                cards = _call_shard(client, prompt, entry, "请补充该条目另一个侧面，避免与已有卡片同义。")
-            except Exception as exc:  # noqa: BLE001
-                report.warn("C0", f"补齐 {entry['id']} 失败：{exc}")
-                continue
-            sub_calls += 1
-            dropped += _merge_cards(merged, cards[:capacity])
-            counts[entry["id"]] += min(capacity, len(cards))
+            outcome = _call_shard(
+                client, prompt, entry, "请补充该条目另一个侧面，避免与已有卡片同义。", max_attempts
+            )
+            sub_calls += outcome.calls
+            dropped += outcome.dropped
+            kept = outcome.cards[:capacity]
+            dropped += _merge_cards(merged, kept)
+            counts[entry["id"]] += len(kept)
+            if outcome.failed:
+                report.warn("C0", f"补齐 {entry['id']} 失败：{outcome.errors[:1]}")
         top_up_rounds += 1
 
     final = {
@@ -333,8 +432,8 @@ def build_cards(client: OpenAIClient, notes: dict, max_attempts: int = 2) -> Pip
     if final_report.ok:
         return PipelineResult(ok=True, data=normalized, report=final_report,
                               attempts=sub_calls, reason="ok", was_normalized=was_normalized,
-                              sub_calls=sub_calls, dropped_cards=dropped)
+                              sub_calls=sub_calls, dropped_cards=dropped, sub_failed=sub_failed)
     return PipelineResult(ok=False, report=final_report, attempts=sub_calls,
                           message="语义校验未通过，已返回空结果", reason="invalid",
                           was_normalized=was_normalized, sub_calls=sub_calls,
-                          dropped_cards=dropped)
+                          dropped_cards=dropped, sub_failed=sub_failed)

@@ -186,6 +186,65 @@ def test_top_up_reaches_ten_with_two_rounds() -> None:
     assert result.sub_calls > len(note_ids)
 
 
+class ScriptedClient:
+    def __init__(self, outputs: list[dict]):
+        self.outputs = outputs
+        self.calls = 0
+
+    def chat_json(self, system_prompt: str, user_content: str, opts=None) -> dict:
+        output = self.outputs[min(self.calls, len(self.outputs) - 1)]
+        self.calls += 1
+        return copy.deepcopy(output)
+
+
+def test_shard_validation_failure_is_retried() -> None:
+    notes = pick_notes(["df_01"])
+    bad = make_output([
+        make_card(notes, "df_01", "bad", "顶点式的写法是什么", "y=a(x-h)^2+k 是标准式。", "easy", "definition")
+    ], ["df_01"])
+    good = make_output([
+        make_card(notes, "df_01", "good", "顶点式的写法是什么？", "y=a(x-h)^2+k 是标准式。", "easy", "definition")
+    ], ["df_01"])
+    client = ScriptedClient([bad, good])
+
+    result = pipeline.build_cards(client, notes)
+    assert result.ok, result.report.text()
+    assert result.sub_calls == 2
+    assert result.data is not None
+    assert result.data["cards"][0]["front"].endswith("？")
+
+
+def test_partial_shard_salvages_individual_cards() -> None:
+    notes = pick_notes(["df_01"])
+    bad_card = make_card(notes, "df_01", "bad", "顶点式由哪些量组成", "由 a、h、k 三个量组成。", "medium", "formula")
+    good_card = make_card(notes, "df_01", "good", "顶点式由哪些量组成？", "由 a、h、k 三个量组成。", "medium", "definition")
+    output = make_output([bad_card, good_card], ["df_01"])
+
+    result = pipeline.build_cards(ScriptedClient([output]), notes)
+    assert result.ok, result.report.text()
+    assert result.sub_failed == 0
+    assert result.dropped_cards >= 1
+    assert result.data is not None
+    assert len(result.data["cards"]) == 1
+    assert result.data["cards"][0]["front"].endswith("？")
+
+
+def test_todos_template_fallback_keeps_assignment_card() -> None:
+    notes = pick_notes(["td_01"])
+    bad = make_output([
+        make_card(notes, "td_01", "bad", "这次作业是什么", "课本第四十二页第三题和第五题，下周一交", "easy", "assignment")
+    ], ["td_01"])
+    result = pipeline.build_cards(ScriptedClient([bad]), notes)
+
+    assert result.ok, result.report.text()
+    assert result.sub_failed == 1
+    assert result.data is not None
+    template = next(card for card in result.data["cards"] if card["note_ref"] == "td_01")
+    assert template["type"] == "assignment"
+    assert template["front"] == "这次作业要完成哪几道题，什么时候交？"
+    assert "课本第四十二页第三题和第五题" in template["back"]
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

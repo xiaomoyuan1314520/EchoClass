@@ -28,6 +28,9 @@ TOTAL_FAMILIES = {
     "cards_sufficient",
     "sub_calls",
     "dropped_cards",
+    "cards_sub_calls",
+    "cards_sub_failed",
+    "cards_dropped",
 }
 
 
@@ -75,6 +78,15 @@ class MetricsRecorder:
         self.dropped_cards_total = Counter(
             "dropped_cards_total", "Duplicate cards dropped after merge", registry=self.registry
         )
+        self.cards_sub_calls_total = Counter(
+            "cards_sub_calls_total", "Card shard calls", registry=self.registry
+        )
+        self.cards_sub_failed_total = Counter(
+            "cards_sub_failed_total", "Card shards with no usable card", registry=self.registry
+        )
+        self.cards_dropped_total = Counter(
+            "cards_dropped_total", "Cards dropped in sharding and merge", registry=self.registry
+        )
 
     def _record_errors(self, errors) -> None:
         for message in errors or []:
@@ -106,6 +118,9 @@ class MetricsRecorder:
         self.cards_sufficient_total.labels(sufficient=sufficient).inc()
         self.sub_calls_total.inc(result.sub_calls)
         self.dropped_cards_total.inc(result.dropped_cards)
+        self.cards_sub_calls_total.inc(result.sub_calls)
+        self.cards_sub_failed_total.inc(result.sub_failed)
+        self.cards_dropped_total.inc(result.dropped_cards)
         self._record_errors(result.errors)
 
     def render(self) -> str:
