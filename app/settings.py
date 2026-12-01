@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
-PROFILES = ("dev", "dcu")
+PROFILES = ("dev", "local", "dcu")
 
 
 class ConfigError(RuntimeError):

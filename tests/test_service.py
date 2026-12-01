@@ -8,6 +8,9 @@ import time
 import traceback
 from pathlib import Path
 
+import httpx
+import openai
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
@@ -62,6 +65,21 @@ class BlockingClient:
         bounds = validators.parse_window(user_content)
         assert bounds is not None
         return empty_notes(*bounds)
+
+
+class WarmupClient:
+    def __init__(self, fail_times: int):
+        self.fail_times = fail_times
+        self.calls = 0
+        self.opts = []
+
+    def chat(self, messages: list[dict], opts=None) -> str:
+        self.calls += 1
+        self.opts.append(opts)
+        if self.calls <= self.fail_times:
+            request = httpx.Request("POST", "https://unit.invalid/v1/chat/completions")
+            raise openai.APITimeoutError(request)
+        return "pong"
 
 
 class OneChunkSource:
@@ -122,6 +140,35 @@ def test_stop_keeps_inflight_window() -> None:
         assert not stopper.is_alive()
         assert any(view["data"] is not None for view in service.delivered)
         assert not any(thread.is_alive() for thread in service._threads)
+
+
+def test_warmup_recovers_after_one_timeout() -> None:
+    client = WarmupClient(fail_times=1)
+    service = build_service(make_settings(), llm_client=client, asr_client=StubClient())
+    service.start()
+    deadline = time.time() + 3
+    while service.healthz()["warmup_state"] == "pending" and time.time() < deadline:
+        time.sleep(0.05)
+    health = service.healthz()
+    assert health["warmup_state"] == "ready"
+    assert client.calls == 2
+    assert client.opts[-1].max_tokens == 1
+    assert client.opts[-1].timeout_sec == 120.0
+    service.stop(timeout=3)
+
+
+def test_warmup_failure_does_not_block_start() -> None:
+    client = WarmupClient(fail_times=2)
+    service = build_service(make_settings(), llm_client=client, asr_client=StubClient())
+    service.start()
+    deadline = time.time() + 3
+    while service.healthz()["warmup_state"] == "pending" and time.time() < deadline:
+        time.sleep(0.05)
+    health = service.healthz()
+    assert health["warmup_state"] == "failed"
+    assert "APITimeoutError" in health["warmup_warning"]
+    assert all(health["threads"].values())
+    service.stop(timeout=3)
 
 
 def main() -> int:

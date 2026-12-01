@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -90,6 +91,30 @@ class OpenAIClient:
             raise DegradedMode(f"{degraded_message}{env_hint}")
 
     # ---- 文本 / JSON ----------------------------------------------
+    def _call_chat(self, sdk, payload: dict[str, Any]):
+        """发起请求；服务端不认识 response_format 时剔除该参数降级重发一次。
+
+        vLLM / Ollama / 各家网关对 json_object 的支持不一致，现场不该为此改配置再重启。
+        """
+        try:
+            return sdk.chat.completions.create(**payload)
+        except APIStatusError as exc:
+            if "response_format" in payload and exc.status_code in (400, 404, 422):
+                retry_payload = dict(payload)
+                retry_payload.pop("response_format", None)
+                print(
+                    f"[client] 服务端不支持 response_format（HTTP {exc.status_code}），"
+                    "已剔除该参数重发，本次仅靠提示词约束 JSON 输出。",
+                    file=sys.stderr,
+                )
+                try:
+                    return sdk.chat.completions.create(**retry_payload)
+                except APIError as retry_exc:
+                    raise _map_sdk_error(retry_exc) from retry_exc
+            raise _map_sdk_error(exc) from exc
+        except APIError as exc:
+            raise _map_sdk_error(exc) from exc
+
     def chat(self, messages: list[dict], opts: ChatOptions | None = None) -> str:
         opts = opts or ChatOptions()
         self._require_key(DEGRADED_LLM)
@@ -104,10 +129,7 @@ class OpenAIClient:
         sdk = self._sdk
         if opts.timeout_sec is not None:
             sdk = self._sdk.with_options(timeout=opts.timeout_sec)
-        try:
-            response = sdk.chat.completions.create(**payload)
-        except APIError as exc:
-            raise _map_sdk_error(exc) from exc
+        response = self._call_chat(sdk, payload)
         try:
             return response.choices[0].message.content or ""
         except (AttributeError, KeyError, IndexError, TypeError) as exc:

@@ -171,6 +171,50 @@ def test_openai_import_only_in_client() -> None:
     assert hits == [("client.py", 1)], f"openai import 位置异常: {hits}"
 
 
+def test_response_format_is_dropped_when_server_rejects_it() -> None:
+    """服务端不认 response_format 时，自动剔除该参数重发一次。"""
+    sdk = FakeSDK()
+
+    def chat_impl(kwargs):
+        if "response_format" in kwargs:
+            request = httpx.Request("POST", "https://unit.invalid/v1/chat/completions")
+            response = httpx.Response(400, request=request, json={"error": "unknown field"})
+            raise openai.APIStatusError("unknown field response_format", response=response, body={"error": "unknown"})
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"a": 1}'))])
+
+    sdk.chat_impl = chat_impl
+    with fake_openai(lambda **kwargs: sdk):
+        client = OpenAIClient(make_endpoint())
+        result = client.chat_json("sys", "user")
+
+    assert result == {"a": 1}
+    assert len(sdk.chat_kwargs) == 2, "应恰好重发一次"
+    assert "response_format" in sdk.chat_kwargs[0]
+    assert "response_format" not in sdk.chat_kwargs[1]
+
+
+def test_response_format_degrade_only_once() -> None:
+    """降级后仍失败，必须抛 ApiError，不许无限重试。"""
+    sdk = FakeSDK()
+
+    def chat_impl(kwargs):
+        request = httpx.Request("POST", "https://unit.invalid/v1/chat/completions")
+        response = httpx.Response(400, request=request, json={"error": "bad"})
+        raise openai.APIStatusError("bad request", response=response, body={"error": "bad"})
+
+    sdk.chat_impl = chat_impl
+    with fake_openai(lambda **kwargs: sdk):
+        client = OpenAIClient(make_endpoint())
+        try:
+            client.chat_json("sys", "user")
+        except ApiError as exc:
+            assert exc.status == 400
+        else:
+            raise AssertionError("应抛 ApiError")
+
+    assert len(sdk.chat_kwargs) == 2, "两次尝试后停止"
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

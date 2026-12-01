@@ -1,0 +1,144 @@
+{
+  "schema_version": "1.0",
+  "card_count": 12,
+  "cards": [
+    {
+      "id": "c01",
+      "type": "formula",
+      "front": "顶点式能读出什么坐标？",
+      "back": "h/k 直接给出顶点。",
+      "difficulty": "easy",
+      "note_ref": "kp_01",
+      "evidence": "顶点式可直接读出抛物线顶点坐标",
+      "start_ts": 10.0,
+      "end_ts": 12.0
+    },
+    {
+      "id": "c02",
+      "type": "procedure",
+      "front": "抛物线开口朝向看哪个系数？",
+      "back": "看 a 的正负，先判断它。",
+      "difficulty": "medium",
+      "note_ref": "kp_02",
+      "evidence": "系数a的符号决定抛物线开口方向",
+      "start_ts": 12.0,
+      "end_ts": 14.0
+    },
+    {
+      "id": "c03",
+      "type": "procedure",
+      "front": "a为正时图像朝哪边开口？",
+      "back": "a>0 时开口为向上。",
+      "difficulty": "easy",
+      "note_ref": "kp_03",
+      "evidence": "a大于零时抛物线开口向上",
+      "start_ts": 14.0,
+      "end_ts": 16.0
+    },
+    {
+      "id": "c04",
+      "type": "procedure",
+      "front": "a为负时图像朝哪边开口？",
+      "back": "a<0 时开口为向下。",
+      "difficulty": "easy",
+      "note_ref": "kp_04",
+      "evidence": "a小于零时抛物线开口向下",
+      "start_ts": 16.0,
+      "end_ts": 18.0
+    },
+    {
+      "id": "c05",
+      "type": "formula",
+      "front": "横坐标对应哪个参数？",
+      "back": "看 h 决定横坐标。",
+      "difficulty": "medium",
+      "note_ref": "kp_05",
+      "evidence": "h的值决定顶点横坐标",
+      "start_ts": 18.0,
+      "end_ts": 20.0
+    },
+    {
+      "id": "c06",
+      "type": "formula",
+      "front": "纵坐标对应哪个参数？",
+      "back": "k 给出纵坐标数值。",
+      "difficulty": "medium",
+      "note_ref": "kp_06",
+      "evidence": "k的值决定顶点纵坐标",
+      "start_ts": 20.0,
+      "end_ts": 22.0
+    },
+    {
+      "id": "c07",
+      "type": "definition",
+      "front": "顶点式的标准写法是什么？",
+      "back": "y=a(x-h)^2+k 是标准式。",
+      "difficulty": "hard",
+      "note_ref": "df_01",
+      "evidence": "二次函数的顶点式是y=a(x-h)^2+k",
+      "start_ts": 22.0,
+      "end_ts": 24.0
+    },
+    {
+      "id": "c08",
+      "type": "definition",
+      "front": "开口方向用什么判断？",
+      "back": "用 a 的正负判断。",
+      "difficulty": "medium",
+      "note_ref": "df_02",
+      "evidence": "开口方向由系数a的正负判断",
+      "start_ts": 24.0,
+      "end_ts": 26.0
+    },
+    {
+      "id": "c09",
+      "type": "definition",
+      "front": "顶点坐标由哪两个量给出？",
+      "back": "由 h 与 k 两量给出。",
+      "difficulty": "hard",
+      "note_ref": "df_03",
+      "evidence": "顶点坐标由h与k两量给出",
+      "start_ts": 26.0,
+      "end_ts": 28.0
+    },
+    {
+      "id": "c10",
+      "type": "emphasis",
+      "front": "顶点式推导属于什么考点？",
+      "back": "属于常考的推导内容。",
+      "difficulty": "easy",
+      "note_ref": "em_01",
+      "evidence": "顶点式推导考试必考",
+      "start_ts": 28.0,
+      "end_ts": 30.0
+    },
+    {
+      "id": "c11",
+      "type": "emphasis",
+      "front": "符号判断需要留意什么？",
+      "back": "需要特别留意正负号。",
+      "difficulty": "medium",
+      "note_ref": "em_02",
+      "evidence": "a的符号判断要特别注意",
+      "start_ts": 30.0,
+      "end_ts": 32.0
+    },
+    {
+      "id": "c12",
+      "type": "assignment",
+      "front": "作业是哪几道题何时交？",
+      "back": "P42 第3和5，下周一交。",
+      "difficulty": "easy",
+      "note_ref": "td_01",
+      "evidence": "课本第四十二页第三题和第五题下周一交",
+      "start_ts": 32.0,
+      "end_ts": 34.0
+    }
+  ],
+  "coverage": {
+    "sufficient": true,
+    "covered_refs": ["kp_01", "kp_02", "kp_03", "kp_04", "kp_05", "kp_06", "df_01", "df_02", "df_03", "em_01", "em_02", "td_01"],
+    "uncovered_refs": [],
+    "shortfall_reason": null
+  }
+}

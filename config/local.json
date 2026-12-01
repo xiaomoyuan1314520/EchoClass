@@ -1,0 +1,14 @@
+{
+  "_note": "本机开发：LLM 走 Ollama 的 OpenAI 兼容端点（零成本、无额度限制），ASR 需自建 whisper 服务，未启动时走降级提示。与 dcu.json 形态一致，只差地址与模型名。",
+  "profile": "local",
+  "asr": {
+    "base_url": "http://127.0.0.1:8000/v1",
+    "api_key": "EMPTY",
+    "model_name": "whisper-large-v3"
+  },
+  "llm": {
+    "base_url": "http://127.0.0.1:11434/v1",
+    "api_key": "EMPTY",
+    "model_name": "qwen2.5:7b-instruct"
+  }
+}

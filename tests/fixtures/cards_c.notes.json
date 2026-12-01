@@ -1,0 +1,22 @@
+{
+  "key_points": [
+    {"id": "kp_01", "text": "顶点式可直接读出抛物线顶点坐标", "start_ts": 10.0, "end_ts": 12.0},
+    {"id": "kp_02", "text": "系数a的符号决定抛物线开口方向", "start_ts": 12.0, "end_ts": 14.0},
+    {"id": "kp_03", "text": "a大于零时抛物线开口向上", "start_ts": 14.0, "end_ts": 16.0},
+    {"id": "kp_04", "text": "a小于零时抛物线开口向下", "start_ts": 16.0, "end_ts": 18.0},
+    {"id": "kp_05", "text": "h的值决定顶点横坐标", "start_ts": 18.0, "end_ts": 20.0},
+    {"id": "kp_06", "text": "k的值决定顶点纵坐标", "start_ts": 20.0, "end_ts": 22.0}
+  ],
+  "definitions": [
+    {"id": "df_01", "term": "顶点式", "statement": "二次函数的顶点式是y=a(x-h)^2+k", "formula_or_latex": "y=a(x-h)^2+k", "start_ts": 22.0, "end_ts": 24.0},
+    {"id": "df_02", "term": "开口方向", "statement": "开口方向由系数a的正负判断", "formula_or_latex": null, "start_ts": 24.0, "end_ts": 26.0},
+    {"id": "df_03", "term": "顶点坐标", "statement": "顶点坐标由h与k两量给出", "formula_or_latex": null, "start_ts": 26.0, "end_ts": 28.0}
+  ],
+  "emphasis": [
+    {"id": "em_01", "text": "顶点式推导考试必考", "start_ts": 28.0, "end_ts": 30.0},
+    {"id": "em_02", "text": "a的符号判断要特别注意", "start_ts": 30.0, "end_ts": 32.0}
+  ],
+  "todos": [
+    {"id": "td_01", "text": "课本第四十二页第三题和第五题下周一交", "due_hint": "下周一", "start_ts": 32.0, "end_ts": 34.0}
+  ]
+}

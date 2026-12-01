@@ -17,7 +17,7 @@ from collections.abc import Callable
 
 from .asr import ASRCollector
 from .audio_source import AudioSource
-from .client import OpenAIClient, build_clients
+from .client import ChatOptions, OpenAIClient, build_clients
 from .metrics import MetricsRecorder
 from .scheduler import WindowResult, WindowScheduler
 from .settings import Endpoint, Settings
@@ -34,9 +34,12 @@ class Service:
     def __init__(self, *, llm_client: OpenAIClient, asr_client: OpenAIClient,
                  source: AudioSource, collect: ASRCollector,
                  push_callback: Callable[[dict], None] | None = None) -> None:
+        self._llm_client = llm_client
         self._collect = collect
         self._scheduler = WindowScheduler(llm_client, collect.queue)
         self._source = source
+        self._warmup_state = "pending"
+        self._warmup_warning: str | None = None
         self.metrics = MetricsRecorder()
         self._frame_queue: queue.Queue[bytes] = queue.Queue()
         self._view_queue: queue.Queue[dict] = queue.Queue()
@@ -86,6 +89,8 @@ class Service:
             "threads": {thread.name: thread.is_alive() for thread in self._threads},
             "watermark": self._scheduler.watermark,
             "queued_views": self._view_queue.qsize(),
+            "warmup_state": self._warmup_state,
+            "warmup_warning": self._warmup_warning,
         }
 
     def export_metrics(self) -> str:
@@ -105,7 +110,21 @@ class Service:
             for chunk in self._source.push(frame):
                 self._collect.ingest(chunk)
 
+    def _warmup(self) -> None:
+        opts = ChatOptions(max_tokens=1, timeout_sec=120.0, max_retries=0, json_mode=False)
+        last_error: Exception | None = None
+        for _ in range(2):
+            try:
+                self._llm_client.chat([{"role": "user", "content": "ping"}], opts)
+                self._warmup_state = "ready"
+                return
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
+        self._warmup_state = "failed"
+        self._warmup_warning = f"warmup failed: {type(last_error).__name__}: {last_error}"
+
     def _scheduler_loop(self) -> None:
+        self._warmup()
         while not self._stop_scheduler.is_set():
             now_ts = 0.0 if self._origin is None else time.monotonic() - self._origin
             result = self._scheduler.tick(now_ts)
