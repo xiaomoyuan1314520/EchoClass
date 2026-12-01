@@ -15,9 +15,9 @@ from .prompts import load_prompt
 from .retrieval import select_slices
 
 DEFAULT_OPTIONS = {
-    "recon": ChatOptions(temperature=0.2, max_tokens=1200),
-    "rag": ChatOptions(temperature=0.1, max_tokens=900),
-    "cards": ChatOptions(temperature=0.3, max_tokens=2500),
+    "recon": ChatOptions(temperature=0.2, max_tokens=1200, timeout_sec=20.0),
+    "rag": ChatOptions(temperature=0.1, max_tokens=900, timeout_sec=20.0),
+    "cards": ChatOptions(temperature=0.3, max_tokens=2500, timeout_sec=60.0),
 }
 
 

@@ -56,7 +56,7 @@
         "id": { "type": "string", "pattern": "^c(0[1-9]|1[0-9]|20)$" },
         "type": { "type": "string", "enum": ["definition","formula","procedure","discrimination","emphasis","assignment"] },
         "front": { "type": "string", "minLength": 8, "maxLength": 40 },
-        "back": { "type": "string", "minLength": 15, "maxLength": 120 },
+        "back": { "type": "string", "minLength": 10, "maxLength": 120 },
         "difficulty": { "type": "string", "enum": ["easy","medium","hard"] },
         "note_ref": { "type": "string", "pattern": "^(kp|df|em|td)_[0-9]{2}$" },
         "evidence": { "type": "string", "minLength": 8, "maxLength": 60 },

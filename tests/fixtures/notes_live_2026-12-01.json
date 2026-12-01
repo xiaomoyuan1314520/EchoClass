@@ -1,0 +1,65 @@
+{
+  "schema_version": "1.0",
+  "window_start_ts": 128.0,
+  "window_end_ts": 158.0,
+  "coverage": "partial",
+  "key_points": [
+    {
+      "id": "kp_01",
+      "text": "由顶点式可直接读出抛物线的顶点坐标",
+      "evidence": "我们来看二次函数的顶点式，y 等于 a 乘 x 减 h 的平方加 k",
+      "keywords": ["顶点式", "顶点", "坐标"],
+      "start_ts": 128.0,
+      "end_ts": 131.2
+    },
+    {
+      "id": "kp_02",
+      "text": "系数 a 的符号决定抛物线开口方向",
+      "evidence": "a 决定开口方向，a 大于零开口向上",
+      "keywords": ["系数a", "开口方向", "符号"],
+      "start_ts": 135.0,
+      "end_ts": 141.6
+    }
+  ],
+  "definitions": [
+    {
+      "id": "df_01",
+      "term": "顶点式",
+      "statement": "顶点式的标准写法是 y=a(x-h)^2+k",
+      "formula_or_latex": "y=a(x-h)^2+k",
+      "evidence": "我们来看二次函数的顶点式，y 等于 a 乘 x 减 h 的平方加 k",
+      "start_ts": 128.0,
+      "end_ts": 131.2
+    }
+  ],
+  "emphasis": [
+    {
+      "id": "em_01",
+      "text": "a 的符号判断考试必考",
+      "marker": "repeat",
+      "evidence": "记住啊，这个考试必考",
+      "start_ts": 141.6,
+      "end_ts": 144.0
+    }
+  ],
+  "todos": [
+    {
+      "id": "td_01",
+      "text": "课本第四十二页第三题、第五题",
+      "due_hint": "下周一",
+      "evidence": "作业是课本第四十二页第三题和第五题，下周一交",
+      "start_ts": 144.0,
+      "end_ts": 149.3
+    }
+  ],
+  "prequestion": [
+    {
+      "id": "pq_01",
+      "text": "老师说的 a 具体起什么作用？",
+      "basis": "student_asked",
+      "evidence": "老师，那个 a 是什么",
+      "start_ts": 131.2,
+      "end_ts": 135.0
+    }
+  ]
+}

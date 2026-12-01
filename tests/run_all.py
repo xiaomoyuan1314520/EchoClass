@@ -1,4 +1,4 @@
-"""汇总运行契约、SDK、检索、Anki、观测、服务、schema、TS 类型、校验器回归、ASR、调度与端到端冒烟测试。
+"""汇总运行契约、SDK、真模型规则回归、检索、Anki、观测、服务、schema、TS 类型、校验器回归、ASR、调度与端到端冒烟测试。
 
 运行： python tests/run_all.py
 """
@@ -16,6 +16,7 @@ import test_asr  # noqa: E402
 import test_client_sdk  # noqa: E402
 import test_contracts  # noqa: E402
 import test_e2e_smoke  # noqa: E402
+import test_live_rules  # noqa: E402
 import test_metrics  # noqa: E402
 import test_retrieval  # noqa: E402
 import test_scheduler  # noqa: E402
@@ -27,11 +28,12 @@ import test_validator_regressions  # noqa: E402
 
 def main() -> int:
     failures = (test_contracts.main() + test_client_sdk.main()
-                + test_retrieval.main() + test_anki.main()
-                + test_metrics.main() + test_service.main()
-                + test_schemas.main() + test_validator_regressions.main()
-                + test_types.main() + test_asr.main()
-                + test_scheduler.main() + test_e2e_smoke.main())
+                + test_live_rules.main() + test_retrieval.main()
+                + test_anki.main() + test_metrics.main()
+                + test_service.main() + test_schemas.main()
+                + test_validator_regressions.main() + test_types.main()
+                + test_asr.main() + test_scheduler.main()
+                + test_e2e_smoke.main())
     status = "全部通过" if failures == 0 else f"{failures} 个套件失败"
     print(f"\nrun_all: {status}")
     return 1 if failures else 0

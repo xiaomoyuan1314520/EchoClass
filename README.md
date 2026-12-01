@@ -125,3 +125,4 @@ ECHOCLASS_PROFILE=dev python scripts/smoke_live.py --live
   真实运行时按【数量与选择规则】输出 10~20 张。
 - `C4 / G4 / G10`（是否编造、是否有外部知识）依赖语义判断，校验器只给 warning，
   不假装能机器证明。
+- 2026-12-01 真模型回归留痕：`prompts/03` 的 `back.minLength` 从 15 降到 10，因为「顶点式是什么」的合法答案是 `y=a(x-h)^2+k。`（13 字）；`prompts/01` 约束 6 补充跨类别 evidence 共用例外；`validators.py` 的 R5 改为同类 evidence 唯一、跨类别允许共用但 text 汉字 4-gram 重合率 >60% 仍报 R5。

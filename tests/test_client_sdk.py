@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from app import client as app_client  # noqa: E402
 from app.client import ApiError, ChatOptions, OpenAIClient  # noqa: E402
+from app.pipeline import DEFAULT_OPTIONS  # noqa: E402
 from app.settings import Endpoint  # noqa: E402
 
 
@@ -33,10 +34,15 @@ class FakeSDK:
     def __init__(self, chat_impl=None, transcribe_impl=None):
         self.chat_kwargs: list[dict] = []
         self.transcribe_kwargs: list[dict] = []
+        self.timeouts: list[float | None] = []
         self.chat_impl = chat_impl
         self.transcribe_impl = transcribe_impl
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._chat_create))
         self.audio = SimpleNamespace(transcriptions=SimpleNamespace(create=self._transcribe_create))
+
+    def with_options(self, **kwargs):
+        self.timeouts.append(kwargs.get("timeout"))
+        return self
 
     def _chat_create(self, **kwargs):
         self.chat_kwargs.append(kwargs)
@@ -140,6 +146,19 @@ def test_transcribe_passes_file_object_and_language() -> None:
     assert kwargs["model"] == "unit-model"
     assert kwargs["language"] == "zh"
     assert hasattr(kwargs["file"], "read")
+
+
+def test_timeout_overrides_by_purpose() -> None:
+    sdk = FakeSDK()
+    with fake_openai(lambda **_: sdk):
+        client = OpenAIClient(make_endpoint())
+        for purpose in ("recon", "rag", "cards"):
+            client.chat([{"role": "user", "content": "hi"}], DEFAULT_OPTIONS[purpose])
+
+    assert DEFAULT_OPTIONS["recon"].timeout_sec == 20.0
+    assert DEFAULT_OPTIONS["rag"].timeout_sec == 20.0
+    assert DEFAULT_OPTIONS["cards"].timeout_sec == 60.0
+    assert sdk.timeouts == [20.0, 20.0, 60.0]
 
 
 def test_openai_import_only_in_client() -> None:

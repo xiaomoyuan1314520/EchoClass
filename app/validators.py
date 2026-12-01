@@ -179,7 +179,8 @@ def validate_notes(raw_input: str, obj: Any) -> Report:
 
     total = 0
     seen_ids: set[str] = set()
-    seen_evidence: dict[str, str] = {}
+    seen_evidence_by_category: dict[str, dict[str, str]] = {}
+    cross_evidence: dict[str, list[tuple[str, str, str]]] = {}
 
     for category, prefix in NOTE_CATEGORIES.items():
         items = obj.get(category)
@@ -203,10 +204,27 @@ def validate_notes(raw_input: str, obj: Any) -> Report:
             evidence = norm(str(item.get("evidence", "")))
             if evidence and evidence not in haystack:
                 rep.error("R4", f"{where}.evidence 不是输入原文的连续子串: {evidence[:20]!r}")
-            if evidence in seen_evidence:
-                rep.error("R5", f"{where}.evidence 与 {seen_evidence[evidence]} 重复")
-            elif evidence:
-                seen_evidence[evidence] = where
+            if evidence:
+                bucket = seen_evidence_by_category.setdefault(category, {})
+                if evidence in bucket:
+                    rep.error("R5", f"{where}.evidence 与 {bucket[evidence]} 重复（同类）")
+                else:
+                    bucket[evidence] = where
+
+                current_grams = grams(text)
+                for prev_category, prev_where, prev_text in cross_evidence.get(evidence, []):
+                    if prev_category == category:
+                        continue
+                    prev_grams = grams(prev_text)
+                    if not current_grams or not prev_grams:
+                        continue
+                    ratio = len(current_grams & prev_grams) / min(len(current_grams), len(prev_grams))
+                    if ratio > 0.6:
+                        rep.error(
+                            "R5",
+                            f"{where}.text 与 {prev_where}.text 跨类别改写重合率 {ratio:.0%}",
+                        )
+                cross_evidence.setdefault(evidence, []).append((category, where, text))
 
             start, end = item.get("start_ts"), item.get("end_ts")
             if not isinstance(start, (int, float)) or not isinstance(end, (int, float)):

@@ -59,6 +59,7 @@ class ChatOptions:
     max_tokens: int = 1200
     max_retries: int = 2
     json_mode: bool = True
+    timeout_sec: float | None = None
 
 
 def _map_sdk_error(exc: APIError) -> ApiError:
@@ -100,8 +101,11 @@ class OpenAIClient:
         }
         if opts.json_mode:
             payload["response_format"] = {"type": "json_object"}
+        sdk = self._sdk
+        if opts.timeout_sec is not None:
+            sdk = self._sdk.with_options(timeout=opts.timeout_sec)
         try:
-            response = self._sdk.chat.completions.create(**payload)
+            response = sdk.chat.completions.create(**payload)
         except APIError as exc:
             raise _map_sdk_error(exc) from exc
         try:
