@@ -1,0 +1,147 @@
+"""服务装配测试：三线程生命周期、降级启动与停止时不丢在飞窗口。"""
+from __future__ import annotations
+
+import sys
+import tempfile
+import threading
+import time
+import traceback
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from app import validators  # noqa: E402
+from app.audio_source import AudioChunk  # noqa: E402
+from app.service import build_service  # noqa: E402
+from app.settings import Endpoint, Settings  # noqa: E402
+
+
+def make_settings(api_key: str = "unit-key") -> Settings:
+    endpoint = Endpoint(
+        base_url="https://unit.invalid/v1",
+        model_name="unit-model",
+        api_key=api_key,
+        api_key_env=None if api_key else "ECHOCLASS_TEST_KEY",
+    )
+    return Settings(profile="test", llm=endpoint, asr=endpoint)
+
+
+def empty_notes(start: float, end: float) -> dict:
+    return {
+        "schema_version": "1.0",
+        "window_start_ts": start,
+        "window_end_ts": end,
+        "coverage": "empty",
+        "key_points": [],
+        "definitions": [],
+        "emphasis": [],
+        "todos": [],
+        "prequestion": [],
+    }
+
+
+class StubClient:
+    def chat_json(self, system_prompt: str, user_content: str, opts=None) -> dict:
+        bounds = validators.parse_window(user_content)
+        assert bounds is not None
+        return empty_notes(*bounds)
+
+    def transcribe_chunk(self, wav_path, language: str = "zh") -> str:
+        return "课堂转写片段"
+
+
+class BlockingClient:
+    def __init__(self):
+        self.called = threading.Event()
+        self.release = threading.Event()
+
+    def chat_json(self, system_prompt: str, user_content: str, opts=None) -> dict:
+        self.called.set()
+        assert self.release.wait(5), "测试未释放阻塞的模型调用"
+        bounds = validators.parse_window(user_content)
+        assert bounds is not None
+        return empty_notes(*bounds)
+
+
+class OneChunkSource:
+    def __init__(self, directory: str):
+        path = Path(directory) / "chunk.wav"
+        path.write_bytes(b"RIFF")
+        self.chunk = AudioChunk("c0001", 0.0, 1.0, "", path)
+        self.sent = False
+
+    def push(self, _frame: bytes) -> list[AudioChunk]:
+        if self.sent:
+            return []
+        self.sent = True
+        return [self.chunk]
+
+    def close(self) -> None:
+        return None
+
+
+def test_build_service_starts_and_stops_cleanly() -> None:
+    service = build_service(make_settings(), llm_client=StubClient(), asr_client=StubClient())
+    service.start()
+    time.sleep(0.1)
+    health = service.healthz()
+    assert health["degraded"] is False
+    assert all(health["threads"].values())
+    service.stop(timeout=3)
+    assert not any(thread.is_alive() for thread in service._threads)
+
+
+def test_missing_key_starts_in_degraded_mode() -> None:
+    service = build_service(make_settings(""), llm_client=StubClient(), asr_client=StubClient())
+    service.start()
+    time.sleep(0.1)
+    health = service.healthz()
+    assert health["degraded"] is True
+    assert "缺少访问凭据" in health["reason"]
+    service.stop(timeout=3)
+
+
+def test_stop_keeps_inflight_window() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        client = BlockingClient()
+        service = build_service(
+            make_settings(), llm_client=client, asr_client=StubClient(),
+            source=OneChunkSource(directory),
+        )
+        service.start()
+        service.feed_pcm(b"pcm")
+        assert client.called.wait(3)
+
+        stopper = threading.Thread(target=service.stop, kwargs={"timeout": 5})
+        stopper.start()
+        time.sleep(0.1)
+        client.release.set()
+        stopper.join(6)
+
+        assert not stopper.is_alive()
+        assert any(view["data"] is not None for view in service.delivered)
+        assert not any(thread.is_alive() for thread in service._threads)
+
+
+def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    tests = [(name, fn) for name, fn in sorted(globals().items())
+             if name.startswith("test_") and callable(fn)]
+    failures = 0
+    for name, fn in tests:
+        try:
+            fn()
+        except Exception:  # noqa: BLE001
+            failures += 1
+            print(f"FAIL {name}")
+            traceback.print_exc()
+        else:
+            print(f"ok   {name}")
+    print(f"\n{len(tests) - failures}/{len(tests)} passed")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

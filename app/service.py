@@ -1,0 +1,164 @@
+"""进程装配：只做接线与生命周期，不写业务逻辑。
+
+线程边界：
+- T1 采集线程：AudioSource.push 循环，只做分块与入队，禁止调用 tick。
+- T2 调度线程：按节拍调 tick()（阻塞调用），拿到 WindowResult 后调 metrics 记录，
+  再投递到推送队列；禁止读麦克风。
+- T3 推送线程：从队列取 view 数据推给前端（当前用回调/队列占位），
+  不自行实现 WebSocket 协议。
+/metrics 由部署层挂载 MetricsRecorder.render() 文本，本模块不起 HTTP server。
+"""
+from __future__ import annotations
+
+import queue
+import threading
+import time
+from collections.abc import Callable
+
+from .asr import ASRCollector
+from .audio_source import AudioSource
+from .client import OpenAIClient, build_clients
+from .metrics import MetricsRecorder
+from .scheduler import WindowResult, WindowScheduler
+from .settings import Endpoint, Settings
+
+
+def _key_reason(label: str, endpoint: Endpoint) -> str | None:
+    if endpoint.has_key:
+        return None
+    hint = f"（请配置 {endpoint.api_key_env}）" if endpoint.api_key_env else ""
+    return f"{label} 缺少访问凭据{hint}"
+
+
+class Service:
+    def __init__(self, *, llm_client: OpenAIClient, asr_client: OpenAIClient,
+                 source: AudioSource, collect: ASRCollector,
+                 push_callback: Callable[[dict], None] | None = None) -> None:
+        self._collect = collect
+        self._scheduler = WindowScheduler(llm_client, collect.queue)
+        self._source = source
+        self.metrics = MetricsRecorder()
+        self._frame_queue: queue.Queue[bytes] = queue.Queue()
+        self._view_queue: queue.Queue[dict] = queue.Queue()
+        self.delivered: list[dict] = []
+        self._push_callback = push_callback or self.delivered.append
+        self._reasons: list[str] = []
+        self._origin: float | None = None
+
+        self._stop_capture = threading.Event()
+        self._stop_scheduler = threading.Event()
+        self._stop_push = threading.Event()
+        self._threads = [
+            threading.Thread(target=self._capture_loop, name="echoclass-capture", daemon=True),
+            threading.Thread(target=self._scheduler_loop, name="echoclass-scheduler", daemon=True),
+            threading.Thread(target=self._push_loop, name="echoclass-push", daemon=True),
+        ]
+        self._started = False
+
+    def start(self) -> None:
+        if self._started:
+            return
+        self._started = True
+        for thread in self._threads:
+            thread.start()
+
+    def stop(self, timeout: float = 10.0) -> None:
+        if not self._started:
+            return
+        self._stop_capture.set()
+        self._join(0, timeout)
+        self._stop_scheduler.set()
+        self._join(1, timeout)
+        self._stop_push.set()
+        self._join(2, timeout)
+
+    def feed_pcm(self, frame: bytes) -> None:
+        if not frame:
+            return
+        if self._origin is None:
+            self._origin = time.monotonic()
+        self._frame_queue.put(frame)
+
+    def healthz(self) -> dict:
+        return {
+            "degraded": bool(self._reasons),
+            "reason": "; ".join(self._reasons) if self._reasons else None,
+            "threads": {thread.name: thread.is_alive() for thread in self._threads},
+            "watermark": self._scheduler.watermark,
+            "queued_views": self._view_queue.qsize(),
+        }
+
+    def export_metrics(self) -> str:
+        return self.metrics.render()
+
+    def _join(self, index: int, timeout: float) -> None:
+        thread = self._threads[index]
+        if thread.is_alive():
+            thread.join(timeout=timeout)
+
+    def _capture_loop(self) -> None:
+        while not self._stop_capture.is_set():
+            try:
+                frame = self._frame_queue.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            for chunk in self._source.push(frame):
+                self._collect.ingest(chunk)
+
+    def _scheduler_loop(self) -> None:
+        while not self._stop_scheduler.is_set():
+            now_ts = 0.0 if self._origin is None else time.monotonic() - self._origin
+            result = self._scheduler.tick(now_ts)
+            if result is not None:
+                self.metrics.record_window(result)
+                self._view_queue.put(self._to_view(result))
+            if self._stop_scheduler.wait(0.05):
+                break
+
+    def _push_loop(self) -> None:
+        while True:
+            try:
+                view = self._view_queue.get(timeout=0.05)
+            except queue.Empty:
+                if self._stop_push.is_set():
+                    return
+                continue
+            self._push_callback(view)
+
+    @staticmethod
+    def _to_view(result: WindowResult) -> dict:
+        return {
+            "window_start": result.window_start,
+            "window_end": result.window_end,
+            "seq_range": result.seq_range,
+            "data": result.data,
+            "banners": [
+                {"level": banner.level, "message": banner.message, "seq_range": banner.seq_range}
+                for banner in result.banners
+            ],
+        }
+
+
+def build_service(settings: Settings, *, llm_client: OpenAIClient | None = None,
+                  asr_client: OpenAIClient | None = None,
+                  source: AudioSource | None = None,
+                  push_callback: Callable[[dict], None] | None = None) -> Service:
+    """装配服务；缺 Key 不抛异常，healthz 会标记 degraded。"""
+    client_llm, client_asr = build_clients(settings.llm, settings.asr)
+    llm_client = llm_client or client_llm
+    asr_client = asr_client or client_asr
+    source = source or AudioSource(speaker="")
+    collect = ASRCollector(transcriber=asr_client)
+    service = Service(
+        llm_client=llm_client,
+        asr_client=asr_client,
+        source=source,
+        collect=collect,
+        push_callback=push_callback,
+    )
+    service._reasons = [
+        reason
+        for reason in (_key_reason("LLM", settings.llm), _key_reason("ASR", settings.asr))
+        if reason
+    ]
+    return service

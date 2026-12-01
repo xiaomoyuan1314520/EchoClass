@@ -47,7 +47,7 @@ Python 3.10+。当前依赖：`jsonschema`（结构校验）。历史遗留的�
 2. ~~**窗口调度**：每 30 秒取尾部窗口 → `pipeline.recon_window(...)` → `PipelineResult.data` 直推前端；
    `ok=False` 时用 `message` 做降级横幅，并把 `report.errors` 记入日志。~~
    已完成：`app/scheduler.py` 按节拍/预算取 seq 前缀，水位线成功才推进；连续失败达到 3 次且字符积压超限才强制丢前缀并暴露 `dropped_segments`，正常积压逐窗排空；空 tick 不占节拍。`PipelineResult.reason` 映射前端横幅，`report.errors` 进有界结构化日志。
-3. **前端渲染**：按 `prompts/01` 的 schema 渲染五类卡片；`coverage`、`prequestion.basis` 可直接驱动 UI 状态。
+3. **渲染契约**：schema + `contracts/index.d.ts` 已完成；UI 实现归前端仓库，本仓库不再认领。
 4. ~~**RAG 检索预裁剪**：切片 >60 条或 >6000 字时，在服务端按 `prompts/02`【检索裁剪规则】预裁剪后再调 `pipeline.answer_question`（提示词内规则是兜底，不是主路径）。~~
    已完成：`app/retrieval.py` 用预热的 jieba 做字面重叠分词，纯函数 `select_slices` 对齐提示词 1~5 步，返回 `selected` / `debug` / `not_found`；零命中走两级降级且永不交空集，not_covered 由模型判断；`pipeline.answer_question(pretrim=True)` 默认先裁剪再拼输入。
 5. ~~**卡片导出**：`cards[].id` 作 Anki GUID、`note_ref` 作 tag。~~

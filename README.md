@@ -52,8 +52,23 @@ DCU 离线环境需要预下载 `openai` / `jsonschema` / `jieba` / `genanki` / 
 python tests/run_all.py          # 全部通过才算可交付
 ```
 
-无第三方依赖（标准库 urllib 实现 HTTP）。如需更强的 schema 校验，可选装 `jsonschema`，
-把 `prompts/*.md` 里的 JSON Schema 块直接喂给它做二次校验。
+运行时依赖见 `requirements.txt`；模型调用已走 `openai` 官方 SDK，结构校验走 `jsonschema`，指标导出走 `prometheus_client`。
+
+## 真模型冒烟
+
+默认 dry-run，只打印将要发送的 prompt/user_content 与打码配置，不发请求、不打印 Key：
+
+```bash
+python scripts/smoke_live.py
+```
+
+真发请求必须显式加 `--live`：
+
+```bash
+ECHOCLASS_PROFILE=dev python scripts/smoke_live.py --live
+```
+
+脚本依次跑一次 recon、rag、cards，并打印每个结果的 `reason`、`attempts` 与完整 `validate_*` report（errors + warnings）。
 
 ## 三份提示词与校验器的对应关系
 
