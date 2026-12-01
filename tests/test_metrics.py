@@ -81,6 +81,9 @@ def test_snapshot_matches_counters_and_optional_records() -> None:
     assert snapshot["cards_sub_calls_total"] == 3.0
     assert snapshot["cards_sub_failed_total"] == 1.0
     assert snapshot["cards_dropped_total"] == 1.0
+    assert snapshot["cards_difficulty_calibrated_total"] == 0.0
+    assert snapshot["cards_sub_calls"]["count"] == 1.0
+    assert snapshot["cards_sub_calls"]["sum"] == 3.0
     assert snapshot["retrieval_bypass_total"] == 1.0
     assert snapshot["retrieval_not_found_total"] == 1.0
     assert snapshot["retrieval_kept_chars"]["count"] == 1.0

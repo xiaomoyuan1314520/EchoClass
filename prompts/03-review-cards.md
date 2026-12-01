@@ -83,7 +83,7 @@
 - C6 禁止是/否问句（「是不是」「对不对」「有没有」「能否」「是否」，以及无「什么/哪/怎么/如何/多少/几/为什么/写出/说明/列举」的「吗？」句），禁止选择题（「A.」「B.」）、填空题（「____」）、Anki 挖空语法（`{{c1::`、`::}}`）。
 - C7 同一 note_ref 最多生成 3 张卡；同一 note_ref 下任何两张卡的 front 不得语义重复；任意两张卡的 back 之间共享的「≥4 字汉字短语」不得超过 2 个（公式、符号、数字不参与比对）。
 - C8 覆盖判定：笔记每个条目至少被 1 张卡的 note_ref 引用，被引用的条目进 covered_refs，未被引用的进 uncovered_refs；卡片数 ≥10 时 sufficient=true，<10 时 sufficient=false 且 shortfall_reason 非 null。
-- C9 difficulty 判定：easy = 单一事实直答、back 只含 1 个要素；medium = back 含 2~3 个并列要素，或需要一步代入；hard = 需要跨 2 个以上条目综合，或 back 含 ≥4 个要素/条件分支。卡片数 ≥10 时三档都必须出现，且 hard ≥1 张、easy ≥2 张；卡片数 <10 时不强制分布，但标签必须符合上述判据。
+- C9 difficulty 判定：easy = 单一事实直答、back 只含 1 个要素；medium = back 含 2~3 个并列要素，或需要一步代入；hard = 需要跨 2 个以上条目综合，或 back 含 ≥4 个要素/条件分支。卡片数 ≥10 时三档都必须出现，且 hard ≥1 张、easy ≥2 张；卡片数 <10 时不强制分布，但标签必须符合上述判据。打标签前逐张对照：hard 卡的 back 至少含 2 个并列要素或 1 个条件分支；easy 卡的 back 只含 1 个要素且不超过 25 字。
 - C10 卡片按 start_ts 升序排列；同一 start_ts 按 type 优先级 definition > formula > procedure > discrimination > emphasis > assignment。
 - C11 禁止出现「如图」「上表」「PPT 第几页」「老师演示的那个」「同上」「见上文」「刚才那个」这类脱离课堂就无法理解的自指表达；back 必须自足。
 - C12 输出为单个纯 JSON 对象，首字符 `{`、末字符 `}`，无围栏、无注释、无前后文字。

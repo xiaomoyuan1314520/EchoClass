@@ -69,6 +69,51 @@ def test_cards_c_fixture_is_satisfiable() -> None:
     assert not ({"C7"} & codes(result.report)), result.report.text()
 
 
+class RouteClient:
+    def __init__(self, routes: dict[str, dict]):
+        self.routes = routes
+
+    def chat_json(self, system_prompt: str, user_content: str, opts=None) -> dict:
+        note_id = next(nid for nid in self.routes if f'"{nid}"' in user_content)
+        return copy.deepcopy(self.routes[note_id])
+
+
+def test_difficulty_calibration_keeps_content_byte_identical() -> None:
+    notes = load_json("cards_c.notes.json")
+    all_cards = load_json("cards_c.output.json")["cards"]
+    source = all_cards[:9] + [card for card in all_cards if card["note_ref"] == "td_01"]
+    before_content = {card["note_ref"]: (card["front"], card["back"]) for card in source}
+
+    routes: dict[str, dict] = {}
+    for card in source:
+        item = copy.deepcopy(card)
+        item["difficulty"] = "easy"
+        routes[card["note_ref"]] = {
+            "schema_version": "1.0",
+            "card_count": 1,
+            "cards": [item],
+            "coverage": {
+                "sufficient": False,
+                "covered_refs": [card["note_ref"]],
+                "uncovered_refs": [],
+                "shortfall_reason": "单条目模式",
+            },
+        }
+
+    result = pipeline.build_cards(RouteClient(routes), notes)
+    assert result.ok, result.report.text()
+    assert result.difficulty_calibrated is True
+    assert not ({"C9"} & codes(result.report)), result.report.text()
+    assert result.data is not None
+
+    difficulties = {card["difficulty"] for card in result.data["cards"]}
+    assert {"easy", "medium", "hard"} <= difficulties
+    assert sum(card["difficulty"] == "hard" for card in result.data["cards"]) >= 1
+    assert sum(card["difficulty"] == "easy" for card in result.data["cards"]) >= 2
+    after_content = {card["note_ref"]: (card["front"], card["back"]) for card in result.data["cards"]}
+    assert after_content == before_content
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

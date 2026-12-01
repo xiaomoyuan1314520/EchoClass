@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -36,6 +37,7 @@ class PipelineResult:
     sub_calls: int = 0
     dropped_cards: int = 0
     sub_failed: int = 0
+    difficulty_calibrated: bool = False
 
     @property
     def errors(self) -> list[str]:
@@ -150,6 +152,52 @@ def _normalize_cards(data: dict, notes: dict) -> tuple[dict, bool, bool]:
             elif not coverage.get("shortfall_reason"):
                 coverage["shortfall_reason"] = f"卡片数 {len(data['cards'])} 张，未达到 10 张下限"
     return data, original != data, force_retry
+
+
+_DIFFICULTY_SPLIT_RE = re.compile(r"[，,、；;]")
+_CONDITION_WORDS = ("如果", "当", "若", "除非")
+
+
+def _back_elements(back: str) -> int:
+    parts = [part.strip() for part in _DIFFICULTY_SPLIT_RE.split(back) if part.strip()]
+    conditions = sum(back.count(word) for word in _CONDITION_WORDS)
+    return max(len(parts), 1) + conditions
+
+
+def _calibrate_difficulty(data: dict) -> bool:
+    cards = [card for card in data.get("cards", []) if isinstance(card, dict)]
+    if not cards:
+        return False
+    before = [card.get("difficulty") for card in cards]
+    counts = [_back_elements(str(card.get("back", ""))) for card in cards]
+    lengths = [len(str(card.get("back", ""))) for card in cards]
+
+    hard_index = max(range(len(cards)), key=lambda index: (counts[index], lengths[index]))
+    cards[hard_index]["difficulty"] = "hard"
+
+    easy_candidates = [
+        index for index in range(len(cards))
+        if index != hard_index and counts[index] <= 1 and lengths[index] <= 25
+    ]
+    easy_candidates.sort(key=lambda index: (lengths[index], counts[index], index))
+    easy_indices = easy_candidates[:2]
+    if len(easy_indices) < 2:
+        for index in sorted(
+            (i for i in range(len(cards)) if i != hard_index and i not in easy_indices),
+            key=lambda i: (lengths[i], counts[i], i),
+        ):
+            easy_indices.append(index)
+            if len(easy_indices) >= 2:
+                break
+    for index in easy_indices:
+        cards[index]["difficulty"] = "easy"
+
+    if not any(card.get("difficulty") == "medium" for card in cards):
+        for index in range(len(cards)):
+            if index != hard_index and index not in easy_indices[:2]:
+                cards[index]["difficulty"] = "medium"
+                break
+    return before != [card.get("difficulty") for card in cards]
 
 
 class _PrefetchedClient:
@@ -427,13 +475,20 @@ def build_cards(client: OpenAIClient, notes: dict, max_attempts: int = 2) -> Pip
     }
     normalized, was_normalized, _ = _normalize_cards(final, notes)
     final_report = validators.validate_cards(notes, normalized)
+    difficulty_calibrated = False
+    if any(message.startswith("[C9]") for message in final_report.errors):
+        difficulty_calibrated = _calibrate_difficulty(normalized)
+        if difficulty_calibrated:
+            final_report = validators.validate_cards(notes, normalized)
     for warning in report.warnings:
         final_report.warnings.append(warning)
     if final_report.ok:
         return PipelineResult(ok=True, data=normalized, report=final_report,
                               attempts=sub_calls, reason="ok", was_normalized=was_normalized,
-                              sub_calls=sub_calls, dropped_cards=dropped, sub_failed=sub_failed)
+                              sub_calls=sub_calls, dropped_cards=dropped, sub_failed=sub_failed,
+                              difficulty_calibrated=difficulty_calibrated)
     return PipelineResult(ok=False, report=final_report, attempts=sub_calls,
                           message="语义校验未通过，已返回空结果", reason="invalid",
                           was_normalized=was_normalized, sub_calls=sub_calls,
-                          dropped_cards=dropped, sub_failed=sub_failed)
+                          dropped_cards=dropped, sub_failed=sub_failed,
+                          difficulty_calibrated=difficulty_calibrated)
