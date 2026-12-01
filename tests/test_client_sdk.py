@@ -157,8 +157,8 @@ def test_timeout_overrides_by_purpose() -> None:
 
     assert DEFAULT_OPTIONS["recon"].timeout_sec == 20.0
     assert DEFAULT_OPTIONS["rag"].timeout_sec == 20.0
-    assert DEFAULT_OPTIONS["cards"].timeout_sec == 60.0
-    assert sdk.timeouts == [20.0, 20.0, 60.0]
+    assert DEFAULT_OPTIONS["cards"].timeout_sec == 120.0
+    assert sdk.timeouts == [20.0, 20.0, 120.0]
 
 
 def test_openai_import_only_in_client() -> None:

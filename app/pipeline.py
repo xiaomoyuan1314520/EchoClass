@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import copy
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal
 
@@ -18,7 +20,7 @@ from .retrieval import select_slices
 DEFAULT_OPTIONS = {
     "recon": ChatOptions(temperature=0.2, max_tokens=1200, timeout_sec=20.0),
     "rag": ChatOptions(temperature=0.1, max_tokens=900, timeout_sec=20.0),
-    "cards": ChatOptions(temperature=0.3, max_tokens=2500, timeout_sec=60.0),
+    "cards": ChatOptions(temperature=0.3, max_tokens=2500, timeout_sec=120.0),
 }
 
 
@@ -31,6 +33,8 @@ class PipelineResult:
     message: str | None = None          # 降级或失败时给前端的展示文案
     reason: Literal["ok", "degraded", "api_error", "invalid"] = "ok"
     was_normalized: bool = False
+    sub_calls: int = 0
+    dropped_cards: int = 0
 
     @property
     def errors(self) -> list[str]:
@@ -147,10 +151,190 @@ def _normalize_cards(data: dict, notes: dict) -> tuple[dict, bool, bool]:
     return data, original != data, force_retry
 
 
+class _PrefetchedClient:
+    def __init__(self, first: dict, delegate: OpenAIClient):
+        self.first = first
+        self.delegate = delegate
+        self.calls = 0
+
+    def chat_json(self, prompt: str, content: str, opts=None) -> dict:
+        self.calls += 1
+        if self.calls == 1:
+            return copy.deepcopy(self.first)
+        return self.delegate.chat_json(prompt, content, opts)
+
+
+_CARD_CATEGORY_RANK = {"definitions": 0, "emphasis": 1, "key_points": 2, "todos": 3}
+
+
+def _card_entries(notes: dict) -> list[dict]:
+    refs = validators.index_note_refs(notes)
+    entries: list[dict] = []
+    for category in _CARD_CATEGORY_RANK:
+        for item in notes.get(category) or []:
+            if not isinstance(item, dict):
+                continue
+            note_id = str(item.get("id") or "")
+            if note_id not in refs:
+                continue
+            text = refs[note_id]["text"]
+            info = len(text) + (3 if item.get("formula_or_latex") else 0)
+            info += sum(char.isdigit() for char in text)
+            entries.append({"id": note_id, "category": category, "item": item, "info": info})
+    entries.sort(key=lambda entry: (_CARD_CATEGORY_RANK[entry["category"]], -entry["info"], entry["id"]))
+    return entries
+
+
+def _single_notes(entry: dict) -> dict:
+    return {entry["category"]: [entry["item"]]}
+
+
+def _single_content(entry: dict, hint: str | None = None) -> str:
+    content = compose_cards_input(_single_notes(entry)) + "\n\n单条目模式"
+    if hint:
+        content += f"\n{hint}"
+    return content
+
+
+def _looks_like_batch_output(data: dict, note_id: str) -> bool:
+    if not isinstance(data, dict):
+        return True
+    cards = data.get("cards")
+    if not isinstance(cards, list):
+        return True
+    refs = {str(card.get("note_ref")) for card in cards if isinstance(card, dict)}
+    return bool(refs - {note_id})
+
+
+def _parse_shard(data: dict, entry: dict) -> list[dict]:
+    single = _single_notes(entry)
+    normalized, _, _ = _normalize_cards(data, single)
+    report = validators.validate_cards(single, normalized)
+    if not report.ok:
+        raise ValueError(report.text())
+    return [
+        card for card in normalized.get("cards", [])
+        if isinstance(card, dict) and str(card.get("note_ref")) == entry["id"]
+    ]
+
+
+def _call_shard(client: OpenAIClient, prompt: str, entry: dict,
+                hint: str | None = None) -> list[dict]:
+    data = client.chat_json(prompt, _single_content(entry, hint), DEFAULT_OPTIONS["cards"])
+    return _parse_shard(data, entry)
+
+
+def _merge_cards(existing: list[dict], candidates: list[dict]) -> int:
+    dropped = 0
+    for card in candidates:
+        body = validators.grams(str(card.get("back", "")))
+        duplicated = any(
+            len(body & validators.grams(str(kept.get("back", "")))) > 2
+            for kept in existing
+        )
+        if duplicated:
+            dropped += 1
+        else:
+            existing.append(copy.deepcopy(card))
+    return dropped
+
+
 def build_cards(client: OpenAIClient, notes: dict, max_attempts: int = 2) -> PipelineResult:
-    """用途三：整节课笔记 → Anki 式复习卡片；校验前先做确定性规范化。"""
+    """用途三：按条目分片并发生成，代码合并后做确定性规范化。"""
     raw = compose_cards_input(notes)
-    return _attempt(client, load_prompt("cards"), raw,
-                    lambda data: validators.validate_cards(notes, data),
-                    DEFAULT_OPTIONS["cards"], max_attempts,
-                    normalize=lambda data: _normalize_cards(data, notes))
+    prompt = load_prompt("cards")
+    report = validators.Report()
+    entries = _card_entries(notes)
+    if not entries:
+        return PipelineResult(ok=False, report=report, message="没有可生成卡片的笔记条目",
+                              reason="invalid")
+
+    first_entry = entries[0]
+    try:
+        first_data = client.chat_json(prompt, _single_content(first_entry), DEFAULT_OPTIONS["cards"])
+    except DegradedMode as exc:
+        return PipelineResult(ok=False, report=report, attempts=1, message=exc.user_message,
+                              reason="degraded", sub_calls=1)
+    except ApiError as exc:
+        return PipelineResult(ok=False, report=report, attempts=1,
+                              message=f"模型服务调用失败：{exc.status}",
+                              reason="api_error", sub_calls=1)
+    sub_calls = 1
+    if _looks_like_batch_output(first_data, first_entry["id"]):
+        prefetched = _PrefetchedClient(first_data, client)
+        result = _attempt(prefetched, prompt, raw,
+                          lambda data: validators.validate_cards(notes, data),
+                          DEFAULT_OPTIONS["cards"], max_attempts,
+                          normalize=lambda data: _normalize_cards(data, notes))
+        result.sub_calls = prefetched.calls
+        return result
+
+    merged: list[dict] = []
+    dropped = 0
+    try:
+        merged.extend(_parse_shard(first_data, first_entry))
+    except Exception as exc:  # noqa: BLE001
+        report.warn("C0", f"单条目 {first_entry['id']} 生成失败，已跳过：{exc}")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = {
+            pool.submit(_call_shard, client, prompt, entry): index
+            for index, entry in enumerate(entries[1:], start=1)
+        }
+        shard_results: dict[int, list[dict]] = {}
+        for future in as_completed(futures):
+            index = futures[future]
+            try:
+                shard_results[index] = future.result()
+            except Exception as exc:  # noqa: BLE001
+                entry = entries[index]
+                report.warn("C0", f"单条目 {entry['id']} 生成失败，已跳过：{exc}")
+        sub_calls += len(entries) - 1
+    for index in sorted(shard_results):
+        dropped += _merge_cards(merged, shard_results[index])
+
+    top_up_rounds = 0
+    while len(merged) < 10 and top_up_rounds < 2 and len(entries) >= 3:
+        counts = Counter(str(card.get("note_ref")) for card in merged)
+        candidates = [entry for entry in entries if counts[entry["id"]] < 3]
+        if not candidates:
+            break
+        need = 10 - len(merged)
+        batch = candidates[:max(1, (need + 2) // 3)]
+        for entry in batch:
+            if len(merged) >= 10:
+                break
+            capacity = 3 - counts[entry["id"]]
+            try:
+                cards = _call_shard(client, prompt, entry, "请补充该条目另一个侧面，避免与已有卡片同义。")
+            except Exception as exc:  # noqa: BLE001
+                report.warn("C0", f"补齐 {entry['id']} 失败：{exc}")
+                continue
+            sub_calls += 1
+            dropped += _merge_cards(merged, cards[:capacity])
+            counts[entry["id"]] += min(capacity, len(cards))
+        top_up_rounds += 1
+
+    final = {
+        "schema_version": "1.0",
+        "card_count": len(merged),
+        "cards": merged,
+        "coverage": {
+            "sufficient": False,
+            "covered_refs": [],
+            "uncovered_refs": [],
+            "shortfall_reason": "单条目模式" if len(entries) == 1 else None,
+        },
+    }
+    normalized, was_normalized, _ = _normalize_cards(final, notes)
+    final_report = validators.validate_cards(notes, normalized)
+    for warning in report.warnings:
+        final_report.warnings.append(warning)
+    if final_report.ok:
+        return PipelineResult(ok=True, data=normalized, report=final_report,
+                              attempts=sub_calls, reason="ok", was_normalized=was_normalized,
+                              sub_calls=sub_calls, dropped_cards=dropped)
+    return PipelineResult(ok=False, report=final_report, attempts=sub_calls,
+                          message="语义校验未通过，已返回空结果", reason="invalid",
+                          was_normalized=was_normalized, sub_calls=sub_calls,
+                          dropped_cards=dropped)

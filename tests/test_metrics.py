@@ -70,11 +70,14 @@ def test_snapshot_matches_counters_and_optional_records() -> None:
         [], {"bypass": True, "kept_chars": 128.0}, True
     ))
     recorder.record_cards(PipelineResult(
-        ok=True, data={"coverage": {"sufficient": True}}, reason="ok"
+        ok=True, data={"coverage": {"sufficient": True}}, reason="ok",
+        sub_calls=3, dropped_cards=1,
     ))
 
     snapshot = recorder.snapshot()
     assert isinstance(snapshot, dict)
+    assert snapshot["sub_calls_total"] == 3.0
+    assert snapshot["dropped_cards_total"] == 1.0
     assert snapshot["retrieval_bypass_total"] == 1.0
     assert snapshot["retrieval_not_found_total"] == 1.0
     assert snapshot["retrieval_kept_chars"]["count"] == 1.0

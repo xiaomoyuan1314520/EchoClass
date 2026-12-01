@@ -26,6 +26,8 @@ TOTAL_FAMILIES = {
     "retrieval_bypass",
     "retrieval_not_found",
     "cards_sufficient",
+    "sub_calls",
+    "dropped_cards",
 }
 
 
@@ -67,6 +69,12 @@ class MetricsRecorder:
         self.cards_sufficient_total = Counter(
             "cards_sufficient_total", "Card export coverage", ["sufficient"], registry=self.registry
         )
+        self.sub_calls_total = Counter(
+            "sub_calls_total", "Sharded card generation calls", registry=self.registry
+        )
+        self.dropped_cards_total = Counter(
+            "dropped_cards_total", "Duplicate cards dropped after merge", registry=self.registry
+        )
 
     def _record_errors(self, errors) -> None:
         for message in errors or []:
@@ -96,6 +104,8 @@ class MetricsRecorder:
         coverage = (result.data or {}).get("coverage") or {}
         sufficient = str(bool(coverage.get("sufficient"))).lower()
         self.cards_sufficient_total.labels(sufficient=sufficient).inc()
+        self.sub_calls_total.inc(result.sub_calls)
+        self.dropped_cards_total.inc(result.dropped_cards)
         self._record_errors(result.errors)
 
     def render(self) -> str:
