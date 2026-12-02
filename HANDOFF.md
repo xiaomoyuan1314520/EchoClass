@@ -1,7 +1,7 @@
 # HANDOFF · EchoClass 项目状态快照
 
 > 用途：压缩上下文用。新会话只要读这一份 + `AGENTS.md`，就能接着干。
-> 更新时间：2026-12-02（自治全量收尾进行中：已完成第 1 项 `prompts/04` 与第 2 项 B3 首窗优化，19 套件 / 120 用例全绿）
+> 更新时间：2026-12-02（自治全量收尾进行中：已完成第 1 项 `prompts/04`、第 2 项 B3、第 3 项 A11 次窗定性，19 套件 / 120 用例全绿）
 
 ## 1. 项目是什么
 
@@ -50,7 +50,8 @@ requirements-asr.txt ASR 服务与评测依赖（解决 A4）
 | 20 TTS 样本与 whisper 基线 | `fb9779c`：`tests/fixtures/tts_1~3.ref.txt`、`scripts/gen_tts_fixtures.py`（32.98s 16kHz PCM）、`scripts/eval_asr.py`（`jiwer==4.0.0`）、保存 `tests/fixtures/asr_whisper_small_1~3.txt` 基线 |
 | 21 B1 FunASR 适配器 | `82f1742`：`scripts/asr_server.py` 抽出 `ASRBackend`，接入 `--backend funasr`（`ContextualParaformer` + `CT_Transformer` ONNX）支持 `--no-punc` 与 `--hotwords-file`；修复 `_decode_wav` 重采样步长 bug；新增 `requirements-asr.txt`（关闭 A4）与 `tests/test_asr_server.py`（6 用例）；更新 `config/local.json`、`config/dcu.json`、`DELIVERY.md` |
 | 22~24 批次 3 ASR 纠错 | `4015c13` / `6aa2ef6` / `03972b6`：按附件 A 原文落盘 `prompts/04-asr-correction.md`，新增 `contracts/correction.schema.json` 与 TS 类型、`P1~P9`/`W1~W2` 校验器（`pypinyin==0.55.0` `heteronym=True` + A9 隐私双通道）、`app/correction.py` 补丁引擎、`Segment.raw_text` 与并行旁路（`10s`、`temperature=0`、`max_tokens=600`、失败原文直通无横幅）、`tests/test_correction.py`（7 用例）与 `scripts/eval_correction.py` |
-| 25 B3 首窗冷启动门槛 | 本批：`app/scheduler.py` 新增 `DEFAULT_FIRST_WINDOW_MIN_SEGMENTS=2` / `DEFAULT_FIRST_WINDOW_MIN_SECONDS=8.0` / `DEFAULT_FIRST_WINDOW_MAX_WAIT=8.0`；`app/service.py` 默认启用；补充 `test_scheduler.py` / `test_service.py` 用例并完成 FunASR + 7B 实时喂流对比 |
+| 25 B3 首窗冷启动门槛 | `07af94c`：`app/scheduler.py` 新增 `DEFAULT_FIRST_WINDOW_MIN_SEGMENTS=2` / `DEFAULT_FIRST_WINDOW_MIN_SECONDS=8.0` / `DEFAULT_FIRST_WINDOW_MAX_WAIT=8.0`；`app/service.py` 默认启用；补充 `test_scheduler.py` / `test_service.py` 用例并完成 FunASR + 7B 实时喂流对比 |
+| 26 A11 次窗 R5 定性 | 本批：用 FunASR + Ollama 7B 连续 3 次复现次窗 `(2,3)`，定性为「7B 随机性短句坍缩与跨类改写重合（非 ASR 切分重复 bug）」，严禁擅改 `prompts/01`，将完整证据与提示词人工评审建议落盘 |
 
 ## 5. B1 实测对比硬数据（2026-12-02）
 
@@ -113,10 +114,22 @@ requirements-asr.txt ASR 服务与评测依赖（解决 A4）
 
 - 结论：首窗不再在 6s 首块后抢发单条短段，首窗有效覆盖与水位线推进均由 `1` 提升至 `2`（翻倍），首拍 30s 窗内完成重构（余量 `7.09~13.24s`）。
 
-## 9. 自治队列进度（队列 1~8）
+## 9. A11 次窗 `(2,3)` R5 失败复现与定性结论（2026-12-02）
+
+- **复现输入**（FunASR 真实切分次窗 `WINDOW: 6.0-18.0`，两段原文毫无重叠）：
+  - `[6.0-12.0] x减h的平方加k它的顶点坐标就是h逗号k。`
+  - `[12.0-18.0] 这里系数a决定抛物线的开口方向，a大于零开口向上。`
+- **连续 3 次 `qwen2.5:7b-instruct` 实测**：
+  - Run 1 / Run 2：`ok=True, attempts=1, sec=7.50s / 7.61s`（`kp_01.text="顶点式 y=a(x-h)^2+k 的顶点坐标是 (h,k)"` 与 `df_01.statement="y=a(x-h)^2+k 形式的二次函数表达式"` 改写区分充分，4-gram 重合率 ≤60%，通过 R5）；
+  - Run 3：`ok=False, reason="invalid", attempts=2, sec=11.61s`。两轮尝试均给出同一短语：
+    `kp_01.text="顶点坐标是h,k"` 且 `df_01.statement="顶点坐标是h,k"`，触发 `[R0] minLength=10`（7 字）与 `[R5] definitions[1].text 与 key_points[1].text 跨类别改写重合率 100%`，单次重试未能修正。
+- **定性结论**：**非代码切分/重叠输入缺陷**，属于 `7B` 模型在 `temperature=0.2` 下对短片段进行双类别抽取时的**随机性指令遵从边界**（同时 B3 合并首窗为 `(1,2)` 后已消除了 `(1,1)` 单段碎片并减少孤立短段窗口）。
+- **合规处置（未改 `prompts/01`）**：严守红线未修改 `prompts/01-realtime-semantic-recon.md`。留待后续提示词人工评审建议：① 在约束 6 补充说明「同一原句同时进入 key_points 与 definitions 时，两类表述须从不同角度改写且各自 ≥10 字」；② 当连续出现短段重合错误时可考虑在重试提示中显式点明 `kp_01` 与 `df_01` 正文不可雷同。
+
+## 10. 自治队列进度（队列 1~8）
 - [x] 1. 批次 3：`prompts/04` ASR 错字纠正并行旁路
 - [x] 2. B3：单窗延迟与首窗抢发优化
-- [ ] 3. A11 遗留：次窗 R5 失败定性
+- [x] 3. A11 遗留：次窗 R5 失败定性
 - [ ] 4. B4 + A7（cards）：卡片分批打包与总预算
 - [ ] 5. A8：补齐全部校验 Error/Warn 码 100% 覆盖
 - [ ] 6. B2：混合 Profile（`config/mixed.json`）
