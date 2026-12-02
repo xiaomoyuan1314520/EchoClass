@@ -7,3 +7,6 @@ node_modules/
 .claude/
 
 .models/
+
+# 端到端冒烟的合成音频，需要随仓库分发（体积 ~700KB）
+!tests/fixtures/tts_*.wav

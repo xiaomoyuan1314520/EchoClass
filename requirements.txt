@@ -8,3 +8,11 @@ prometheus_client>=0.20,<1
 
 # 可选（按需）：
 # pyyaml>=6.0         # 想改用 YAML 配置文件时（当前配置为 JSON）
+
+# 本地 ASR 开发壳（scripts/asr_server.py，仅 dev/local profile 需要）：
+#   faster-whisper>=1.2,<2       推理；与 PyAV 19 不兼容，本壳已绕开 PyAV
+#   fastapi>=0.115               壳的 HTTP 层
+#   uvicorn>=0.30                ASGI 服务器
+#   numpy>=1.26                  音频解码
+#   opencc-python-reimplemented  繁体→简体确定性转换（whisper 会随机输出繁体）
+# 交付环境（DCU）不用这套，ASR 侧改接 FunASR 适配器。

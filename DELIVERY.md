@@ -42,3 +42,51 @@
 pip install -r requirements.txt
 python tests/run_all.py
 ```
+
+## 6. ASR 契约与实测（2026-12-01）
+
+### 契约
+
+`client.transcribe_chunk(wav) -> str` 只认 **OpenAI 兼容的 `/v1/audio/transcriptions`**，
+不关心后端是谁。这条契约在两种环境下都成立：
+
+| 环境 | 端点 | 状态 |
+|---|---|---|
+| 云端百炼 | `POST /compatible-mode/v1/audio/transcriptions` | **不存在，返回 404**。百炼语音识别走 WebSocket 实时接口 / 异步任务，不兼容 OpenAI 协议 |
+| 本地 whisper | `scripts/asr_server.py` 提供的 `/v1/audio/transcriptions` | 可用 |
+
+结论：**ASR 必须本地化**，云端 ASR 不进入方案。LLM 侧的 OpenAI 兼容假设成立（`/chat/completions` 已验证）。
+
+### 为什么不直接用 faster-whisper-server
+
+它用 PyAV 解码音频，而 PyAV 19 删掉了 `metadata_errors` 参数、faster-whisper 1.2.1 仍在传，
+一调就 `TypeError`。上游未修期间用 `scripts/asr_server.py`：标准库 `wave` + numpy 解码，
+不经 PyAV，接口与 OpenAI 一致。
+
+### 实测数字（RTX 5060 / CPU 推理 / whisper-small int8）
+
+| 指标 | 数值 | 说明 |
+|---|---|---|
+| 转写吞吐 | 24.3s 音频 → **8.5s** | 2.9 倍实时 |
+| 窗口重构 | 24.3s 窗口 → **10.8s** | 本地 7B（Ollama），含校验与规范化 |
+| 单窗合计 | **19.3s / 30s 窗口** | 余量 10.7s |
+| 中文识别 | 「顶点式→顶点是」「大于零→大鱼鳞」 | whisper-small 上限，需 medium / FunASR |
+
+速度结论：**分块粒度比模型大小更影响吞吐**。同样音频，min 1s / max 8s / 静音 0.25s
+配 `beam_size=5` 时 31.3s；改成 min 2s / max 10s / 静音 0.4s 配 `beam_size=1` 后 8.5s。
+
+### 繁简问题
+
+whisper 在 `language="zh"` 下会随机输出繁体。**不要用 `initial_prompt` 纠正**——实测会把
+「系数」识别成「细数」，引入新错。用 `opencc` 的 `t2s` 做确定性转换。
+
+### 端到端冒烟
+
+```bash
+python scripts/asr_server.py --model small --port 8000   # 终端 A
+python scripts/e2e_audio.py --profile local              # 终端 B
+```
+
+`scripts/e2e_audio.py` 用三段 TTS 合成音频走完整链路（分块→转写→去重→窗口→重构→校验），
+时间戳由喂入音频的累计时长驱动，可重复运行。
+
