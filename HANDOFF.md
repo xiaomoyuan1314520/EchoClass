@@ -1,7 +1,7 @@
 # HANDOFF · EchoClass 项目状态快照
 
 > 用途：压缩上下文用。新会话只要读这一份 + `AGENTS.md`，就能接着干。
-> 更新时间：2026-12-02（已完成批次 1 A9/A6/A7 与批次 2 B1 FunASR 适配器及对比验收，18 套件 / 110 用例全绿，停点待确认是否进入批次 3）
+> 更新时间：2026-12-02（自治全量收尾进行中：已完成批次 3 `prompts/04` ASR 纠错并行旁路与 7B 3×3 真跑验收，19 套件 / 117 用例全绿）
 
 ## 1. 项目是什么
 
@@ -9,22 +9,21 @@
 本仓库交付：**提示词层 + 调用契约 + 校验器 + 业务编排**，不含前端 UI、不含真实麦克风驱动。
 最终交付形态是 **DCU 本地部署（vLLM + 本地 ASR）**，开发期可用云端或本机 Ollama。
 
-## 2. 仓库结构（E:\EchoClass，18 个测试套件 / 110 个用例全绿）
+## 2. 仓库结构（E:\EchoClass，19 个测试套件 / 117 个用例全绿）
 
 ```
-prompts/    01 语义重构 / 02 RAG 追问 / 03 复习卡片   ← 只读，单一真相源
+prompts/    01 语义重构 / 02 RAG 追问 / 03 复习卡片 / 04 ASR 纠错 ← 只读，单一真相源
 contracts/  *.schema.json（由 prompts 抽取生成）+ index.d.ts（由 schema 生成）
-app/        settings client payload prompts validators pipeline
+app/        settings client payload prompts validators pipeline correction
             asr audio_source scheduler retrieval anki metrics service
 config/     dev.json（云端+环境变量） local.json（Ollama+FunASR） dcu.json（vLLM+FunASR）
-scripts/    asr_server.py gen_tts_fixtures.py eval_asr.py e2e_audio.py smoke_live.py
-            extract_schemas.py gen_types.mjs
-tests/      18 个套件（契约/SDK/卡片规范化/卡片分片/真模型回归/检索/Anki/metrics/
-            privacy/deadlines/service/schema/校验器回归/TS类型/ASR/ASR壳/调度/端到端冒烟）
+scripts/    asr_server.py gen_tts_fixtures.py eval_asr.py eval_correction.py
+            e2e_audio.py smoke_live.py extract_schemas.py gen_types.mjs
+tests/      19 个套件（含 test_correction.py 覆盖 P1~P9/W1~W2/并行旁路/隐私哨兵）
 DELIVERY.md 迁移 checklist / 离线 wheel / 线程模型 / 已知限制 / ASR 契约实测
 AGENTS.md   开发约定（红线 7 条，含"先找现成的"）
 NEXT_STEPS.md 第一阶段审计与 B1~B6 优化任务书
-requirements.txt     核心运行依赖 5 项（严禁被 ASR/评测依赖污染）
+requirements.txt     核心运行依赖 6 项（含 pypinyin>=0.51,<1）
 requirements-asr.txt ASR 服务与评测依赖（解决 A4）
 ```
 
@@ -49,7 +48,8 @@ requirements-asr.txt ASR 服务与评测依赖（解决 A4）
 | 18 A7 实时链路时限 | `5762111`：引入共享 `deadline` 与 `cancel_event`，`RECON_BUDGET=20s` / `RAG_BUDGET=20s` 封顶全部重试；`Service.stop()` 置停机标志防重试且 join 时限 ≥ 剩余预算；新增 `tests/test_deadlines.py`（5 用例） |
 | 19 REF_MISSING 停点 | `316d907`：原 `tts_1~3.wav` 原文缺失，经批准改用方案 2 固化参考稿并重新合成 |
 | 20 TTS 样本与 whisper 基线 | `fb9779c`：`tests/fixtures/tts_1~3.ref.txt`、`scripts/gen_tts_fixtures.py`（32.98s 16kHz PCM）、`scripts/eval_asr.py`（`jiwer==4.0.0`）、保存 `tests/fixtures/asr_whisper_small_1~3.txt` 基线 |
-| 21 B1 FunASR 适配器 | 本批：`scripts/asr_server.py` 抽出 `ASRBackend`，接入 `--backend funasr`（`ContextualParaformer` + `CT_Transformer` ONNX）支持 `--no-punc` 与 `--hotwords-file`；修复 `_decode_wav` 重采样步长 bug；新增 `requirements-asr.txt`（关闭 A4）与 `tests/test_asr_server.py`（6 用例）；更新 `config/local.json`、`config/dcu.json`、`DELIVERY.md` |
+| 21 B1 FunASR 适配器 | `82f1742`：`scripts/asr_server.py` 抽出 `ASRBackend`，接入 `--backend funasr`（`ContextualParaformer` + `CT_Transformer` ONNX）支持 `--no-punc` 与 `--hotwords-file`；修复 `_decode_wav` 重采样步长 bug；新增 `requirements-asr.txt`（关闭 A4）与 `tests/test_asr_server.py`（6 用例）；更新 `config/local.json`、`config/dcu.json`、`DELIVERY.md` |
+| 22~24 批次 3 ASR 纠错 | `4015c13` / `6aa2ef6` / 本批：按附件 A 原文落盘 `prompts/04-asr-correction.md`，新增 `contracts/correction.schema.json` 与 TS 类型、`P1~P9`/`W1~W2` 校验器（`pypinyin==0.55.0` `heteronym=True` + A9 隐私双通道）、`app/correction.py` 补丁引擎、`Segment.raw_text` 与并行旁路（`10s`、`temperature=0`、`max_tokens=600`、失败原文直通无横幅）、`tests/test_correction.py`（7 用例）与 `scripts/eval_correction.py` |
 
 ## 5. B1 实测对比硬数据（2026-12-02）
 
@@ -80,18 +80,33 @@ requirements-asr.txt ASR 服务与评测依赖（解决 A4）
 
 ## 6. 新增依赖与本机环境事实
 
-- 核心依赖 `requirements.txt` 保持 5 项未变动：`jsonschema`、`openai`、`jieba`、`genanki`、`prometheus_client`。
+- 核心依赖 `requirements.txt` 共 6 项：`jsonschema`、`openai`、`jieba`、`genanki`、`prometheus_client`、`pypinyin>=0.51,<1`（实装 `pypinyin==0.55.0`，纯 Python wheel `py2.py3-none-any`，用途：P6 无声调多音字拼音距离校验；离线安装：`pip download -r requirements.txt -d wheelhouse && pip install --no-index --find-links wheelhouse -r requirements.txt`）。
 - ASR 与评测新增依赖已独立写入 `requirements-asr.txt`（全部通过 `--only-binary=:all:` 零源码编译安装于 Python 3.14.7）：
-  - `jiwer==4.0.0`（+ `rapidfuzz==3.14.7`）：`eval_asr.py` 计算标准 CER；
+  - `jiwer==4.0.0`（+ `rapidfuzz==3.14.7`）：`eval_asr.py` 与 `eval_correction.py` 计算标准 CER；
   - `funasr-onnx==0.3.2` + `onnxruntime==1.32.0`：Paraformer ONNX 含热词推理与 CT-Transformer 标点推理；
   - `modelscope==1.40.3`：拉取并本地缓存官方量化 ONNX 模型；
   - `fastapi==0.165.0`、`uvicorn==0.55.0`、`numpy==2.5.5`。
 - 离线安装：`pip download -r requirements-asr.txt -d wheelhouse && pip install --no-index --find-links wheelhouse -r requirements-asr.txt`。
 
-## 7. 批次 3 真实失败语料与下一步停点
+## 7. 批次 3 本机 7B 3×3 真跑与三档 CER 对比（2026-12-02）
 
-- 已留档的 `whisper-small` 真实失败输出（供批次 3 `prompts/04` 纠错使用）：
-  - `tests/fixtures/asr_whisper_small_1.txt`（含「顶点是」「×」「·」）
-  - `tests/fixtures/asr_whisper_small_2.txt`（含「细数」「A」「大鱼鱼」「小鱼鱼」）
-  - `tests/fixtures/asr_whisper_small_3.txt`（含「第42页」）
-- **当前停点**：批次 1 + 批次 2（B1）全部完成，等待用户确认后进入 **批次 3（附件 A：`prompts/04` ASR 纠错旁路）**，后续队列：`B3 首窗抢发 → A11 次窗 R5 定性 → B4 + A7 cards 总预算 → A8 补测 → B2 → B5 → B6`。
+> 模型：`qwen2.5:7b-instruct`（`ECHOCLASS_PROFILE=local`），术语表 `GLOSSARY: 二次函数|顶点式|对称轴|系数|开口方向`，语料：`tests/fixtures/asr_whisper_small_1~3.txt`。
+
+| 样本 | 3 次运行 `ok` / `P_err` | 纠错耗时 (3次) vs 同窗 `recon` | 通过补丁 | 首轮拦截明细（未放宽 P6） | 原文 CER | 仅有锚 CER | 全部补丁 CER |
+|---|---|---|---|---|---|---|---|
+| `asr_whisper_small_1.txt` | 3/3 `ok=True`, `P_err=0` (attempts=2) | `1.559~1.686s` vs `10.782s` | `顶点是→顶点式` (`glossary`) | `h·k→h,k` 被 `P6 ③`（非汉字记号须逐字一致）拦截并在重试中剔除 | 11.90% | **9.52%** | 9.52% |
+| `asr_whisper_small_2.txt` | 3/3 `ok=True`, `P_err=0` (attempts=2) | `1.189~1.351s` vs `5.136s` | `[]`（原文直通） | `大鱼鱼→大于零`、`小鱼鱼→小于零` 被 `P6 ②`（`yu`↔`ling` 距离 4>2）拦截并在重试中剔除（7B 未召回 `细数→系数`） | 20.00% | **20.00%** | 20.00% |
+| `asr_whisper_small_3.txt` | 3/3 `ok=True`, `P_err=0` (attempts=1) | `0.280~0.408s` vs `11.232s` | `[]` | 无 | 8.33% | **8.33%** | 8.33% |
+| **合计 (118 字)** | **9/9 `ok=True`, `P_err=0`** | 均远低于同窗 `recon` | 1 条有锚补丁 | 零违规放行 | **13.56%** | **12.71%** | **12.71%** |
+
+- 结论：所有样本满足 `仅有锚 CER ≤ 原文 CER`、`P_err=0`、纠错耗时 ≤ 同窗 `recon` 耗时；`大鱼鱼→大于零` 按规则被 P6 严格拦下（严禁放宽 P6）。
+
+## 8. 自治队列进度（队列 1~8）
+- [x] 1. 批次 3：`prompts/04` ASR 错字纠正并行旁路
+- [ ] 2. B3：单窗延迟与首窗抢发优化
+- [ ] 3. A11 遗留：次窗 R5 失败定性
+- [ ] 4. B4 + A7（cards）：卡片分批打包与总预算
+- [ ] 5. A8：补齐全部校验 Error/Warn 码 100% 覆盖
+- [ ] 6. B2：混合 Profile（`config/mixed.json`）
+- [ ] 7. B5：观测挂载与 Prometheus 告警规则
+- [ ] 8. B6：前端接入最小可运行静态样例

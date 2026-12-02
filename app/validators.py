@@ -693,29 +693,32 @@ def validate_correction(raw_input: str, obj: Any, raw_output: str | None = None)
                 and isinstance(src, str) and isinstance(dst, str)):
             continue
 
+        pair = f"({src!r}->{dst!r})"
+        delete_hint = '请直接删除这条违规补丁，只保留通过校验的条目；若无合规补丁请输出 "edits": []'
+
         # P9 首尾空白与换行/制表符检查
         if (not src or not dst or src != src.strip() or dst != dst.strip()
                 or any(ch in text for text in (src, dst) for ch in ("\n", "\r", "\t"))):
-            rep.error("P9", f"edits[{index}] 的 from 或 to 首尾含空白或含换行/制表符",
+            rep.error("P9", f"edits[{index}] {pair} 的 from 或 to 首尾含空白或含换行/制表符，{delete_hint}",
                       f"edits[{index}] invalid_whitespace")
 
         # P2 seq 必须在 SEGMENTS 段
         if seq not in segments:
             if seq in context:
-                rep.error("P2", f"edits[{index}].seq={seq} 来自 CONTEXT 段，禁止输出补丁",
+                rep.error("P2", f"edits[{index}].seq={seq} {pair} 来自 CONTEXT 段，禁止输出补丁，{delete_hint}",
                           f"edits[{index}] seq_in_context seq={seq}")
             else:
-                rep.error("P2", f"edits[{index}].seq={seq} 在 SEGMENTS 段中不存在",
+                rep.error("P2", f"edits[{index}].seq={seq} {pair} 在 SEGMENTS 段中不存在，{delete_hint}",
                           f"edits[{index}] seq_not_found seq={seq}")
         else:
             per_seq_count[seq] = per_seq_count.get(seq, 0) + 1
             body = segments[seq]
             hits = body.count(src) if src else 0
             if hits == 0:
-                rep.error("P3", f"edits[{index}] seq={seq} 中未找到 from（长度 {len(src)}）",
+                rep.error("P3", f"edits[{index}] seq={seq} {pair} 中未找到 from（须逐字复制含标点空格），{delete_hint}",
                           f"edits[{index}] from_not_found seq={seq} len={len(src)}")
             elif hits > 1:
-                rep.error("P3", f"edits[{index}] seq={seq} 中 from 命中 {hits} 次，须扩展至唯一",
+                rep.error("P3", f"edits[{index}] seq={seq} {pair} 中 from 命中 {hits} 次，须扩展至唯一或删除该条",
                           f"edits[{index}] from_ambiguous seq={seq} hits={hits} len={len(src)}")
             else:
                 start = body.find(src)
@@ -723,7 +726,7 @@ def validate_correction(raw_input: str, obj: Any, raw_output: str | None = None)
 
         # P4 from != to 且互不为子串
         if src == dst or (src and dst and (src in dst or dst in src)):
-            rep.error("P4", f"edits[{index}] from 与 to 相等或互为子串",
+            rep.error("P4", f"edits[{index}] {pair} from 与 to 相等或互为子串，{delete_hint}",
                       f"edits[{index}] identity_or_substring from_len={len(src)} to_len={len(dst)}")
 
         # P6 音近与 W1 带字母术语豁免
@@ -733,7 +736,7 @@ def validate_correction(raw_input: str, obj: Any, raw_output: str | None = None)
         else:
             tok1, tok2 = _p6_tokens(src), _p6_tokens(dst)
             if len(tok1) != len(tok2):
-                rep.error("P6", f"edits[{index}] 音近记号长度不一致 ({len(tok1)} vs {len(tok2)})",
+                rep.error("P6", f"edits[{index}] {pair} 音近记号长度不一致 ({len(tok1)} vs {len(tok2)})，{delete_hint}",
                           f"edits[{index}] p6_token_length_mismatch len1={len(tok1)} len2={len(tok2)}")
             else:
                 diff_count = 0
@@ -748,25 +751,25 @@ def validate_correction(raw_input: str, obj: Any, raw_output: str | None = None)
                     elif t1 != t2:
                         non_hanzi_bad = True
                 if non_hanzi_bad:
-                    rep.error("P6", f"edits[{index}] 非汉字记号未能逐字一致",
+                    rep.error("P6", f"edits[{index}] {pair} 非汉字记号（如标点/字母）未能逐字一致，禁止改标点/字母，{delete_hint}",
                               f"edits[{index}] p6_non_hanzi_mismatch")
                 if pinyin_bad:
-                    rep.error("P6", f"edits[{index}] 对应汉字无声调拼音编辑距离超过 2",
+                    rep.error("P6", f"edits[{index}] {pair} 对应汉字无声调拼音编辑距离超过 2，{delete_hint}",
                               f"edits[{index}] p6_pinyin_distance_exceeded")
                 if diff_count > 3:
-                    rep.error("P6", f"edits[{index}] 字不同的位置达 {diff_count} 个，超过上限 3",
+                    rep.error("P6", f"edits[{index}] {pair} 字不同的位置达 {diff_count} 个（超过上限 3），{delete_hint}",
                               f"edits[{index}] p6_diff_positions_exceeded count={diff_count}")
 
         # P7 数字保真
         d_from = "".join(ch for ch in src if ch in CORR_DIGITS)
         d_to = "".join(ch for ch in dst if ch in CORR_DIGITS)
         if d_from and not _is_subsequence(d_from, d_to):
-            rep.error("P7", f"edits[{index}] 改动或删减了 from 中的数字字符",
+            rep.error("P7", f"edits[{index}] {pair} 改动或删减了 from 中的数字字符，{delete_hint}",
                       f"edits[{index}] p7_digit_fidelity from_digits={len(d_from)} to_digits={len(d_to)}")
 
         # P8 符号保真
         if any(dst.count(sym) > src.count(sym) for sym in CORR_SYMBOLS):
-            rep.error("P8", f"edits[{index}] to 中保真符号数量超过 from",
+            rep.error("P8", f"edits[{index}] {pair} to 中保真符号数量超过 from，{delete_hint}",
                       f"edits[{index}] p8_symbol_fidelity")
 
         # W2 无锚建议提示
