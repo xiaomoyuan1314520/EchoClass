@@ -245,6 +245,49 @@ def test_todos_template_fallback_keeps_assignment_card() -> None:
     assert "课本第四十二页第三题和第五题" in template["back"]
 
 
+def test_batched_cards_reduces_sub_calls() -> None:
+    notes = load_json("cards_c.notes.json")
+    source = load_json("cards_c.output.json")["cards"]
+    all_ids = sorted({c["note_ref"] for c in source})
+    by_ref: dict[str, list[dict]] = {}
+    for card in source:
+        by_ref.setdefault(card["note_ref"], []).append(card)
+
+    class MultiEntryBatchClient:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def chat_json(self, system_prompt: str, user_content: str, opts=None) -> dict:
+            self.calls.append(user_content)
+            matched_ids = [nid for nid in all_ids if f'"{nid}"' in user_content]
+            cards = [copy.deepcopy(c) for nid in matched_ids for c in by_ref.get(nid, [])]
+            return make_output(cards, matched_ids)
+
+    client = MultiEntryBatchClient()
+    result = pipeline.build_cards(client, notes, batch_size=3, budget_sec=30.0)
+    assert result.ok, result.report.text()
+    assert result.sub_calls == 4, f"期望 12 条按 3 条打包仅 4 次调用，实际 {result.sub_calls}"
+    assert result.data is not None
+    assert result.data["card_count"] == 12
+    assert set(result.data["coverage"]["covered_refs"]) == set(all_ids)
+
+
+def test_batched_partial_failure_isolates_missing_entry() -> None:
+    notes = pick_notes(["df_01", "kp_01"])
+    source = load_json("cards_c.output.json")["cards"]
+    routes = {
+        nid: make_output([c for c in source if c["note_ref"] == nid], [nid])
+        for nid in ("df_01", "kp_01")
+    }
+    # RoutingClient 遇到整批时仅返回首个匹配项 df_01，缺失 kp_01 自动回退单条补齐
+    client = RoutingClient(routes)
+    result = pipeline.build_cards(client, notes, batch_size=2, budget_sec=30.0)
+    assert result.ok, result.report.text()
+    assert result.data is not None
+    assert set(result.data["coverage"]["covered_refs"]) == {"df_01", "kp_01"}
+    assert result.sub_calls == 2
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

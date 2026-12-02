@@ -24,6 +24,8 @@ from .retrieval import select_slices
 RECON_BUDGET = 20.0
 RAG_BUDGET = 20.0
 CORRECTION_BUDGET = 10.0
+CARDS_BUDGET = 120.0
+CARDS_BATCH_SIZE = 3
 
 DEFAULT_OPTIONS = {
     "recon": ChatOptions(temperature=0.2, max_tokens=1200, timeout_sec=RECON_BUDGET),
@@ -299,14 +301,52 @@ def _single_content(entry: dict, hint: str | None = None) -> str:
     return content
 
 
-def _looks_like_batch_output(data: dict, note_id: str) -> bool:
+def _batch_notes(batch: list[dict]) -> dict:
+    grouped: dict[str, list[dict]] = {}
+    for entry in batch:
+        grouped.setdefault(entry["category"], []).append(entry["item"])
+    return grouped
+
+
+def _batch_content(batch: list[dict], hint: str | None = None) -> str:
+    if len(batch) == 1:
+        return _single_content(batch[0], hint)
+    ids = "、".join(entry["id"] for entry in batch)
+    content = compose_cards_input(_batch_notes(batch)) + f"\n\n分批模式（请覆盖本批全部 {len(batch)} 条笔记 {ids}）"
+    if hint:
+        content += f"\n{hint}"
+    return content
+
+
+def _looks_like_batch_output(data: dict, expected_ids: str | set[str]) -> bool:
     if not isinstance(data, dict):
         return True
     cards = data.get("cards")
     if not isinstance(cards, list):
         return True
+    allowed = {expected_ids} if isinstance(expected_ids, str) else set(expected_ids)
     refs = {str(card.get("note_ref")) for card in cards if isinstance(card, dict)}
-    return bool(refs - {note_id})
+    return bool(refs - allowed)
+
+
+def _cards_opts(deadline: float | None,
+                stop_event: threading.Event | None) -> tuple[ChatOptions | None, str | None]:
+    base = DEFAULT_OPTIONS["cards"]
+    cancel = stop_event or base.cancel_event
+    if stop_event is not None and stop_event.is_set():
+        return None, "cancelled"
+    if deadline is None:
+        return replace(base, cancel_event=cancel), None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None, "timeout"
+    single_cap = base.timeout_sec if base.timeout_sec is not None else remaining
+    return replace(
+        base,
+        timeout_sec=min(single_cap, remaining),
+        deadline=deadline,
+        cancel_event=cancel,
+    ), None
 
 
 @dataclass
@@ -367,7 +407,9 @@ def _fallback_cards(data: dict, entry: dict) -> tuple[list[dict], int]:
 
 def _rescue_shard(data: dict, entry: dict, client: OpenAIClient, prompt: str,
                   calls_used: int, max_attempts: int = 2,
-                  hint: str | None = None) -> _ShardOutcome:
+                  hint: str | None = None,
+                  deadline: float | None = None,
+                  stop_event: threading.Event | None = None) -> _ShardOutcome:
     base = _single_content(entry, hint)
     content = base
     errors: tuple[str, ...] = ()
@@ -380,12 +422,17 @@ def _rescue_shard(data: dict, entry: dict, client: OpenAIClient, prompt: str,
         error_summaries = report.log_summary()
         if attempt >= max_attempts:
             break
+        opts, stop_reason = _cards_opts(deadline, stop_event)
+        if opts is None:
+            return _ShardOutcome([], calls_used, failed=True,
+                                 errors=(stop_reason or "timeout",),
+                                 error_summaries=(f"budget_{stop_reason}",))
         content = (
             f"{base}\n\n上一次输出未通过单条目校验，请只修正以下问题后重新输出完整 JSON：\n"
             + "\n".join(f"- {message}" for message in errors[:8])
         )
         try:
-            data = client.chat_json(prompt, content, DEFAULT_OPTIONS["cards"])
+            data = client.chat_json(prompt, content, opts)
         except Exception as exc:  # noqa: BLE001
             calls_used += 1
             safe = _exception_summary(exc)
@@ -399,13 +446,175 @@ def _rescue_shard(data: dict, entry: dict, client: OpenAIClient, prompt: str,
 
 
 def _call_shard(client: OpenAIClient, prompt: str, entry: dict,
-                hint: str | None = None, max_attempts: int = 2) -> _ShardOutcome:
+                hint: str | None = None, max_attempts: int = 2,
+                deadline: float | None = None,
+                stop_event: threading.Event | None = None) -> _ShardOutcome:
+    opts, stop_reason = _cards_opts(deadline, stop_event)
+    if opts is None:
+        return _ShardOutcome([], 0, failed=True,
+                             errors=(stop_reason or "timeout",),
+                             error_summaries=(f"budget_{stop_reason}",))
     try:
-        data = client.chat_json(prompt, _single_content(entry, hint), DEFAULT_OPTIONS["cards"])
+        data = client.chat_json(prompt, _single_content(entry, hint), opts)
     except Exception as exc:  # noqa: BLE001
         safe = _exception_summary(exc)
         return _ShardOutcome([], 1, failed=True, errors=(safe,), error_summaries=(safe,))
-    return _rescue_shard(data, entry, client, prompt, 1, max_attempts, hint)
+    return _rescue_shard(data, entry, client, prompt, 1, max_attempts, hint,
+                         deadline=deadline, stop_event=stop_event)
+
+
+def _salvage_batch_by_entry(data: dict, batch: list[dict]) -> tuple[dict[str, list[dict]], int]:
+    entry_map = {entry["id"]: entry for entry in batch}
+    grouped: dict[str, list[dict]] = {entry["id"]: [] for entry in batch}
+    dropped = 0
+    raw_cards = data.get("cards") if isinstance(data, dict) else None
+    for card in raw_cards if isinstance(raw_cards, list) else []:
+        if not isinstance(card, dict):
+            dropped += 1
+            continue
+        ref = str(card.get("note_ref") or "")
+        entry = entry_map.get(ref)
+        if entry is None:
+            dropped += 1
+            continue
+        single = _single_notes(entry)
+        candidate = {
+            "schema_version": "1.0",
+            "card_count": 1,
+            "cards": [card],
+            "coverage": {
+                "sufficient": False,
+                "covered_refs": [ref],
+                "uncovered_refs": [],
+                "shortfall_reason": "分批单卡救援",
+            },
+        }
+        normalized, _, _ = _normalize_cards(candidate, single)
+        report = validators.validate_cards(single, normalized)
+        if report.ok and normalized.get("cards"):
+            grouped[ref].append(copy.deepcopy(normalized["cards"][0]))
+        else:
+            dropped += 1
+    return grouped, dropped
+
+
+def _process_batch_data(data: dict, batch: list[dict], client: OpenAIClient, prompt: str,
+                        calls_used: int, max_attempts: int = 2, hint: str | None = None,
+                        deadline: float | None = None,
+                        stop_event: threading.Event | None = None) -> list[tuple[dict, _ShardOutcome]]:
+    if len(batch) == 1:
+        return [(batch[0], _rescue_shard(
+            data, batch[0], client, prompt, calls_used, max_attempts, hint,
+            deadline=deadline, stop_event=stop_event,
+        ))]
+
+    batch_notes = _batch_notes(batch)
+    batch_ids = {entry["id"] for entry in batch}
+    base = _batch_content(batch, hint)
+    current = data
+    for attempt in range(calls_used, max_attempts + 1):
+        normalized, _, _ = _normalize_cards(current, batch_notes)
+        report = validators.validate_cards(batch_notes, normalized)
+        valid_cards = [
+            card for card in normalized.get("cards", [])
+            if isinstance(card, dict) and str(card.get("note_ref")) in batch_ids
+        ]
+        covered = {str(card.get("note_ref")) for card in valid_cards}
+        if report.ok and covered == batch_ids:
+            by_ref: dict[str, list[dict]] = {entry["id"]: [] for entry in batch}
+            for card in valid_cards:
+                by_ref[str(card["note_ref"])].append(copy.deepcopy(card))
+            return [
+                (entry, _ShardOutcome(by_ref[entry["id"]], calls_used if idx == 0 else 0))
+                for idx, entry in enumerate(batch)
+            ]
+        # 如果模型输出缺少本批某条，或跨条校验报错且无跨条阻断仅单卡可用，先看是否可重试
+        if attempt >= max_attempts:
+            break
+        opts, _ = _cards_opts(deadline, stop_event)
+        if opts is None:
+            break
+        errs = tuple(report.errors)
+        if not errs and covered != batch_ids:
+            # 像 RoutingClient 这类单条目路由仅返回一个条目：跳过无效整批重试，直接对缺失条目单条隔离兜底
+            break
+        retry_content = (
+            f"{base}\n\n上一次输出未通过分批校验，请只修正以下问题后重新输出完整 JSON：\n"
+            + "\n".join(f"- {message}" for message in errs[:8])
+        )
+        try:
+            current = client.chat_json(prompt, retry_content, opts)
+        except Exception:  # noqa: BLE001
+            calls_used += 1
+            break
+        calls_used += 1
+
+    salvaged, dropped = _salvage_batch_by_entry(current, batch)
+    results: list[tuple[dict, _ShardOutcome]] = []
+    for idx, entry in enumerate(batch):
+        cards = salvaged.get(entry["id"], [])
+        call_charge = calls_used if idx == 0 else 0
+        drop_charge = dropped if idx == 0 else 0
+        if cards:
+            results.append((entry, _ShardOutcome(cards, call_charge, dropped=drop_charge)))
+        else:
+            # 缺失或异常条目独立回退单条分片，确保批内隔离且单条故障不拖垮同批
+            fallback_outcome = _call_shard(
+                client, prompt, entry, hint, max_attempts,
+                deadline=deadline, stop_event=stop_event,
+            )
+            results.append((entry, _ShardOutcome(
+                fallback_outcome.cards,
+                call_charge + fallback_outcome.calls,
+                dropped=drop_charge + fallback_outcome.dropped,
+                failed=fallback_outcome.failed,
+                errors=fallback_outcome.errors,
+                error_summaries=fallback_outcome.error_summaries,
+            )))
+    return results
+
+
+def _call_batch(client: OpenAIClient, prompt: str, batch: list[dict],
+                hint: str | None = None, max_attempts: int = 2,
+                deadline: float | None = None,
+                stop_event: threading.Event | None = None) -> list[tuple[dict, _ShardOutcome]]:
+    if len(batch) == 1:
+        return [(batch[0], _call_shard(
+            client, prompt, batch[0], hint, max_attempts,
+            deadline=deadline, stop_event=stop_event,
+        ))]
+    opts, stop_reason = _cards_opts(deadline, stop_event)
+    if opts is None:
+        return [
+            (entry, _ShardOutcome([], 0, failed=True,
+                                  errors=(stop_reason or "timeout",),
+                                  error_summaries=(f"budget_{stop_reason}",)))
+            for entry in batch
+        ]
+    try:
+        data = client.chat_json(prompt, _batch_content(batch, hint), opts)
+    except Exception as exc:  # noqa: BLE001
+        safe = _exception_summary(exc)
+        # 整批调用失败时，降级逐条单条目隔离执行（首个条目计入失败批调用次数）
+        out: list[tuple[dict, _ShardOutcome]] = []
+        for idx, entry in enumerate(batch):
+            single_out = _call_shard(
+                client, prompt, entry, hint, max_attempts,
+                deadline=deadline, stop_event=stop_event,
+            )
+            out.append((entry, _ShardOutcome(
+                single_out.cards,
+                single_out.calls + (1 if idx == 0 else 0),
+                dropped=single_out.dropped,
+                failed=single_out.failed,
+                errors=single_out.errors or (safe,),
+                error_summaries=single_out.error_summaries or (safe,),
+            )))
+        return out
+    return _process_batch_data(
+        data, batch, client, prompt, 1, max_attempts, hint,
+        deadline=deadline, stop_event=stop_event,
+    )
 
 
 def _todo_template_card(entry: dict) -> dict:
@@ -441,8 +650,11 @@ def _merge_cards(existing: list[dict], candidates: list[dict]) -> int:
     return dropped
 
 
-def build_cards(client: OpenAIClient, notes: dict, max_attempts: int = 2) -> PipelineResult:
-    """用途三：按条目分片并发生成，代码合并后做确定性规范化。"""
+def build_cards(client: OpenAIClient, notes: dict, max_attempts: int = 2, *,
+                batch_size: int = CARDS_BATCH_SIZE,
+                budget_sec: float | None = CARDS_BUDGET,
+                stop_event: threading.Event | None = None) -> PipelineResult:
+    """用途三：按小批分片并发生成，代码合并后做确定性规范化，受总预算 deadline 封顶。"""
     raw = compose_cards_input(notes)
     prompt = load_prompt("cards")
     report = validators.Report()
@@ -451,36 +663,54 @@ def build_cards(client: OpenAIClient, notes: dict, max_attempts: int = 2) -> Pip
         return PipelineResult(ok=False, report=report, message="没有可生成卡片的笔记条目",
                               reason="invalid")
 
-    first_entry = entries[0]
+    deadline = (time.monotonic() + budget_sec) if budget_sec is not None else None
+    step = max(1, batch_size)
+    batches = [entries[i:i + step] for i in range(0, len(entries), step)]
+    first_batch = batches[0]
+    first_opts, stop_reason = _cards_opts(deadline, stop_event)
+    if first_opts is None:
+        return PipelineResult(ok=False, report=report, attempts=0,
+                              message="卡片生成被取消或预算耗尽" if stop_reason == "cancelled" else "卡片生成总预算耗尽",
+                              reason="api_error")
+    first_data: dict | None = None
+    first_api_exc: ApiError | None = None
     try:
-        first_data = client.chat_json(prompt, _single_content(first_entry), DEFAULT_OPTIONS["cards"])
+        first_data = client.chat_json(prompt, _batch_content(first_batch), first_opts)
     except DegradedMode as exc:
         return PipelineResult(ok=False, report=report, attempts=1, message=exc.user_message,
                               reason="degraded", sub_calls=1)
     except ApiError as exc:
-        return PipelineResult(ok=False, report=report, attempts=1,
-                              message=f"模型服务调用失败：{exc.status}",
-                              reason="api_error", sub_calls=1)
+        if len(first_batch) == 1:
+            return PipelineResult(ok=False, report=report, attempts=1,
+                                  message=f"模型服务调用失败：{exc.status}",
+                                  reason="api_error", sub_calls=1)
+        first_api_exc = exc
     sub_calls = 1
-    if _looks_like_batch_output(first_data, first_entry["id"]):
+    first_ids = {entry["id"] for entry in first_batch}
+    if first_data is not None and _looks_like_batch_output(first_data, first_ids):
         prefetched = _PrefetchedClient(first_data, client)
+        remaining = max(0.0, deadline - time.monotonic()) if deadline is not None else None
         result = _attempt(prefetched, prompt, raw,
                           lambda data: validators.validate_cards(notes, data),
                           DEFAULT_OPTIONS["cards"], max_attempts,
-                          normalize=lambda data: _normalize_cards(data, notes))
+                          normalize=lambda data: _normalize_cards(data, notes),
+                          budget_sec=remaining, stop_event=stop_event)
         result.sub_calls = prefetched.calls
         return result
 
     merged: list[dict] = []
     dropped = 0
     sub_failed = 0
+    budget_exhausted = False
 
     def absorb(outcome: _ShardOutcome, entry: dict, limit: int | None = None) -> None:
-        nonlocal dropped, sub_failed
+        nonlocal dropped, sub_failed, budget_exhausted
         cards = outcome.cards[:limit] if limit is not None else outcome.cards
         dropped += outcome.dropped
         dropped += _merge_cards(merged, cards)
         if outcome.failed:
+            if outcome.error_summaries and outcome.error_summaries[0] in {"budget_timeout", "budget_cancelled"}:
+                budget_exhausted = True
             sub_failed += 1
             detail = outcome.error_summaries[0] if outcome.error_summaries else "no_usable_card"
             report.warn(
@@ -491,24 +721,41 @@ def build_cards(client: OpenAIClient, notes: dict, max_attempts: int = 2) -> Pip
             if entry["category"] == "todos" and not cards:
                 merged.append(_todo_template_card(entry))
 
-    first_outcome = _rescue_shard(first_data, first_entry, client, prompt, 1, max_attempts)
-    sub_calls = first_outcome.calls
-    absorb(first_outcome, first_entry)
+    if first_data is not None:
+        for entry, outcome in _process_batch_data(
+            first_data, first_batch, client, prompt, 1, max_attempts,
+            deadline=deadline, stop_event=stop_event,
+        ):
+            sub_calls += outcome.calls if entry is not first_batch[0] else max(0, outcome.calls - 1)
+            absorb(outcome, entry)
+    else:
+        for entry in first_batch:
+            single_out = _call_shard(
+                client, prompt, entry, None, max_attempts,
+                deadline=deadline, stop_event=stop_event,
+            )
+            sub_calls += single_out.calls
+            absorb(single_out, entry)
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futures = {
-            pool.submit(_call_shard, client, prompt, entry, None, max_attempts): index
-            for index, entry in enumerate(entries[1:], start=1)
-        }
-        outcomes: dict[int, _ShardOutcome] = {}
-        for future in as_completed(futures):
-            outcomes[futures[future]] = future.result()
-    for index in sorted(outcomes):
-        sub_calls += outcomes[index].calls
-        absorb(outcomes[index], entries[index])
+    if len(batches) > 1:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = {
+                pool.submit(_call_batch, client, prompt, batch, None, max_attempts, deadline, stop_event): index
+                for index, batch in enumerate(batches[1:], start=1)
+            }
+            batch_outcomes: dict[int, list[tuple[dict, _ShardOutcome]]] = {}
+            for future in as_completed(futures):
+                batch_outcomes[futures[future]] = future.result()
+        for index in sorted(batch_outcomes):
+            for entry, outcome in batch_outcomes[index]:
+                sub_calls += outcome.calls
+                absorb(outcome, entry)
 
     top_up_rounds = 0
     while len(merged) < 10 and top_up_rounds < 2 and len(entries) >= 3:
+        if _cards_opts(deadline, stop_event)[0] is None:
+            budget_exhausted = True
+            break
         counts = Counter(str(card.get("note_ref")) for card in merged)
         candidates = [entry for entry in entries if counts[entry["id"]] < 3]
         if not candidates:
@@ -518,9 +765,13 @@ def build_cards(client: OpenAIClient, notes: dict, max_attempts: int = 2) -> Pip
         for entry in batch:
             if len(merged) >= 10:
                 break
+            if _cards_opts(deadline, stop_event)[0] is None:
+                budget_exhausted = True
+                break
             capacity = 3 - counts[entry["id"]]
             outcome = _call_shard(
-                client, prompt, entry, "请补充该条目另一个侧面，避免与已有卡片同义。", max_attempts
+                client, prompt, entry, "请补充该条目另一个侧面，避免与已有卡片同义。",
+                max_attempts, deadline=deadline, stop_event=stop_event,
             )
             sub_calls += outcome.calls
             dropped += outcome.dropped
@@ -528,13 +779,21 @@ def build_cards(client: OpenAIClient, notes: dict, max_attempts: int = 2) -> Pip
             dropped += _merge_cards(merged, kept)
             counts[entry["id"]] += len(kept)
             if outcome.failed:
+                if outcome.error_summaries and outcome.error_summaries[0] in {"budget_timeout", "budget_cancelled"}:
+                    budget_exhausted = True
+                    break
                 detail = outcome.error_summaries[0] if outcome.error_summaries else "no_usable_card"
                 report.warn(
                     "C0",
                     f"补齐 {entry['id']} 失败：{detail}",
                     f"top_up_failed ref={entry['id']} reason={detail}",
                 )
+        if budget_exhausted:
+            break
         top_up_rounds += 1
+
+    if budget_exhausted:
+        report.warn("C0", "卡片生成总预算耗尽或被取消，已收尾当前结果", "cards_budget_exhausted")
 
     final = {
         "schema_version": "1.0",

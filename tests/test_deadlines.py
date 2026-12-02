@@ -201,6 +201,71 @@ def test_default_budgets_are_twenty_seconds() -> None:
         assert 0 < opts.timeout_sec <= 20.0
 
 
+def _sample_three_notes() -> dict:
+    return {
+        "key_points": [
+            {"id": "kp_01", "text": "二次函数顶点式可以直观读取顶点坐标位置", "evidence": "二次函数顶点式可以直观读取顶点坐标", "start_ts": 0.0, "end_ts": 4.0},
+            {"id": "kp_02", "text": "系数a的正负直接决定抛物线的开口朝向", "evidence": "系数a决定抛物线的开口方向", "start_ts": 4.0, "end_ts": 8.0},
+            {"id": "kp_03", "text": "对称轴为直线x等于h穿过抛物线的顶点", "evidence": "对称轴为直线x等于h", "start_ts": 8.0, "end_ts": 12.0},
+        ]
+    }
+
+
+def test_cards_budget_caps_total_time_and_top_up() -> None:
+    assert pipeline.CARDS_BUDGET == 120.0
+    notes = _sample_three_notes()
+
+    class _SlowBatchClient:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def chat_json(self, system_prompt: str, user_content: str, opts=None) -> dict:
+            self.calls += 1
+            time.sleep(0.18)
+            cards = []
+            for item in notes["key_points"]:
+                if f'"{item["id"]}"' in user_content:
+                    cards.append({
+                        "id": "c01",
+                        "type": "formula",
+                        "front": f"{item['id']}对应的关键数学结论是什么？",
+                        "back": item["text"],
+                        "difficulty": "medium",
+                        "note_ref": item["id"],
+                        "evidence": item["evidence"],
+                        "start_ts": item["start_ts"],
+                        "end_ts": item["end_ts"],
+                    })
+            return {
+                "schema_version": "1.0",
+                "card_count": len(cards),
+                "cards": cards,
+                "coverage": {"sufficient": False, "covered_refs": [c["note_ref"] for c in cards], "uncovered_refs": [], "shortfall_reason": "分批"},
+            }
+
+    client = _SlowBatchClient()
+    t0 = time.monotonic()
+    # 第一批 (kp_01, kp_02) 耗时 0.18s，第二批 (kp_03) 耗时 0.18s，总耗时已超过 budget_sec=0.25s，应跳过 top_up 并记录超时警告
+    result = pipeline.build_cards(client, notes, batch_size=2, budget_sec=0.25)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 1.0, f"卡片总预算未封顶 top_up，elapsed={elapsed:.2f}s"
+    assert client.calls <= 2, f"预算耗尽后不应继续 top_up，实际 calls={client.calls}"
+    assert any("cards_budget_exhausted" in msg for msg in result.report.warning_summary())
+
+
+def test_cards_stop_event_cancels_build() -> None:
+    notes = _sample_three_notes()
+    stop = threading.Event()
+    stop.set()
+
+    class _FailIfCalledClient:
+        def chat_json(self, system_prompt: str, user_content: str, opts=None) -> dict:
+            raise AssertionError("stop_event 已置位，不应发起卡片调用")
+
+    res = pipeline.build_cards(_FailIfCalledClient(), notes, stop_event=stop)
+    assert not res.ok and res.attempts == 0
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

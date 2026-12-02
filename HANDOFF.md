@@ -1,7 +1,7 @@
 # HANDOFF · EchoClass 项目状态快照
 
 > 用途：压缩上下文用。新会话只要读这一份 + `AGENTS.md`，就能接着干。
-> 更新时间：2026-12-02（自治全量收尾进行中：已完成第 1 项 `prompts/04`、第 2 项 B3、第 3 项 A11 次窗定性，19 套件 / 120 用例全绿）
+> 更新时间：2026-12-02（自治全量收尾进行中：已完成第 1~4 项，19 套件 / 124 用例全绿）
 
 ## 1. 项目是什么
 
@@ -51,7 +51,8 @@ requirements-asr.txt ASR 服务与评测依赖（解决 A4）
 | 21 B1 FunASR 适配器 | `82f1742`：`scripts/asr_server.py` 抽出 `ASRBackend`，接入 `--backend funasr`（`ContextualParaformer` + `CT_Transformer` ONNX）支持 `--no-punc` 与 `--hotwords-file`；修复 `_decode_wav` 重采样步长 bug；新增 `requirements-asr.txt`（关闭 A4）与 `tests/test_asr_server.py`（6 用例）；更新 `config/local.json`、`config/dcu.json`、`DELIVERY.md` |
 | 22~24 批次 3 ASR 纠错 | `4015c13` / `6aa2ef6` / `03972b6`：按附件 A 原文落盘 `prompts/04-asr-correction.md`，新增 `contracts/correction.schema.json` 与 TS 类型、`P1~P9`/`W1~W2` 校验器（`pypinyin==0.55.0` `heteronym=True` + A9 隐私双通道）、`app/correction.py` 补丁引擎、`Segment.raw_text` 与并行旁路（`10s`、`temperature=0`、`max_tokens=600`、失败原文直通无横幅）、`tests/test_correction.py`（7 用例）与 `scripts/eval_correction.py` |
 | 25 B3 首窗冷启动门槛 | `07af94c`：`app/scheduler.py` 新增 `DEFAULT_FIRST_WINDOW_MIN_SEGMENTS=2` / `DEFAULT_FIRST_WINDOW_MIN_SECONDS=8.0` / `DEFAULT_FIRST_WINDOW_MAX_WAIT=8.0`；`app/service.py` 默认启用；补充 `test_scheduler.py` / `test_service.py` 用例并完成 FunASR + 7B 实时喂流对比 |
-| 26 A11 次窗 R5 定性 | 本批：用 FunASR + Ollama 7B 连续 3 次复现次窗 `(2,3)`，定性为「7B 随机性短句坍缩与跨类改写重合（非 ASR 切分重复 bug）」，严禁擅改 `prompts/01`，将完整证据与提示词人工评审建议落盘 |
+| 26 A11 次窗 R5 定性 | `20141d0`：用 FunASR + Ollama 7B 连续 3 次复现次窗 `(2,3)`，定性为「7B 随机性短句坍缩与跨类改写重合（非 ASR 切分重复 bug）」，严禁擅改 `prompts/01`，将完整证据与提示词人工评审建议落盘 |
+| 27 B4 + A7 cards | 本批：`app/pipeline.py` 将 `build_cards` 升级为 `CARDS_BATCH_SIZE=3` 分批打包（保留单条异常隔离回退）+ `CARDS_BUDGET=120.0s` 共享 `deadline` 与 `stop_event` 封顶；补齐 `test_cards_sharded.py` 与 `test_deadlines.py`（4 用例）并跑通本机 7B `smoke_live --live` |
 
 ## 5. B1 实测对比硬数据（2026-12-02）
 
@@ -126,11 +127,21 @@ requirements-asr.txt ASR 服务与评测依赖（解决 A4）
 - **定性结论**：**非代码切分/重叠输入缺陷**，属于 `7B` 模型在 `temperature=0.2` 下对短片段进行双类别抽取时的**随机性指令遵从边界**（同时 B3 合并首窗为 `(1,2)` 后已消除了 `(1,1)` 单段碎片并减少孤立短段窗口）。
 - **合规处置（未改 `prompts/01`）**：严守红线未修改 `prompts/01-realtime-semantic-recon.md`。留待后续提示词人工评审建议：① 在约束 6 补充说明「同一原句同时进入 key_points 与 definitions 时，两类表述须从不同角度改写且各自 ≥10 字」；② 当连续出现短段重合错误时可考虑在重试提示中显式点明 `kp_01` 与 `df_01` 正文不可雷同。
 
-## 10. 自治队列进度（队列 1~8）
+## 10. B4 + A7(cards) 卡片分批与总预算实测（2026-12-02，本机 Ollama 7B）
+
+> 样本：`tests/fixtures/cards_a.notes.json`（5 条笔记），`ECHOCLASS_PROFILE=local`，`CARDS_BUDGET=120.0s`。
+
+| 模式 (`batch_size`) | `ok` | `sub_calls` | `sub_failed` | 生成卡片数 | 总耗时 | C 规则 error | 备注 |
+|---|---|---|---|---|---|---|---|
+| 改前 (`batch_size=1`) | `True` | `15` | `1` | `5` | `120.03s` | `0` | 触发 `cards_budget_exhausted` 总预算兜底 |
+| 试验 (`batch_size=2`) | `True` | `13` (`-13.3%`) | `1` | `5` | `84.44s` (`-29.7%`) | `0` | 单条缺失自动回退隔离 |
+| **定稿 (`batch_size=3`)** | **`True`** | **`11`** (`-26.7%`) | **`0`** | `5` | **`85.11s`** (`-29.1%`) | **`0`** | `smoke_live --live` 亦全绿 (`attempts=12, errors=0, warnings=0`) |
+
+## 11. 自治队列进度（队列 1~8）
 - [x] 1. 批次 3：`prompts/04` ASR 错字纠正并行旁路
 - [x] 2. B3：单窗延迟与首窗抢发优化
 - [x] 3. A11 遗留：次窗 R5 失败定性
-- [ ] 4. B4 + A7（cards）：卡片分批打包与总预算
+- [x] 4. B4 + A7（cards）：卡片分批打包与总预算
 - [ ] 5. A8：补齐全部校验 Error/Warn 码 100% 覆盖
 - [ ] 6. B2：混合 Profile（`config/mixed.json`）
 - [ ] 7. B5：观测挂载与 Prometheus 告警规则

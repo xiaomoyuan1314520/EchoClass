@@ -19,7 +19,7 @@
 | `genanki` | `>=0.13,<1` | `.apkg` 导出 |
 | `prometheus_client` | `>=0.20,<1` | 指标文本导出 |
 
-分片生成使云端调用次数约等于笔记条目数，成本随条目数线性增长；实测 5 条笔记约 10~18 次子调用，预算按「条目数 × 3」估上限。观测看 `cards_sub_calls_total`（Counter，原 Gauge 语义已修正为单调累计总数，对外指标名不变）、`cards_sub_calls_per_build`（Histogram，单次构建子调用分布，原名 `cards_sub_calls` 因与 Counter family 冲突更名）与 `cards_sub_failed_total`。
+分片生成默认采用 **每批 3 条笔记（`CARDS_BATCH_SIZE=3`）** 打包调用并支持单条异常隔离回退，同时通过 `CARDS_BUDGET=120.0s` 共享 `deadline` 与 `stop_event` 封顶全部分片和 `top_up` 轮次（防止最坏情况下长时间失控）；实测 `cards_a` 5 条笔记从旧单条目 `15` 次调用 / `120.03s`（触发预算截断）降至 `11~12` 次 / 约 `85s`、`C error=0`。观测看 `cards_sub_calls_total`（Counter，原 Gauge 语义已修正为单调累计总数，对外指标名不变）、`cards_sub_calls_per_build`（Histogram，单次构建子调用分布，原名 `cards_sub_calls` 因与 Counter family 冲突更名）与 `cards_sub_failed_total`。
 
 ## 3. 线程模型
 
