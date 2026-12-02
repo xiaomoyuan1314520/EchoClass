@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, generate_latest
+from prometheus_client import CollectorRegistry, Counter, Histogram, generate_latest
 
 if TYPE_CHECKING:
     from .pipeline import PipelineResult
@@ -28,6 +28,7 @@ TOTAL_FAMILIES = {
     "cards_sufficient",
     "sub_calls",
     "dropped_cards",
+    "cards_sub_calls",
     "cards_sub_failed",
     "cards_dropped",
     "cards_difficulty_calibrated",
@@ -78,8 +79,8 @@ class MetricsRecorder:
         self.dropped_cards_total = Counter(
             "dropped_cards_total", "Duplicate cards dropped after merge", registry=self.registry
         )
-        self.cards_sub_calls_total = Gauge(
-            "cards_sub_calls_total", "Card shard calls in last build", registry=self.registry
+        self.cards_sub_calls_total = Counter(
+            "cards_sub_calls_total", "Total card shard calls across builds", registry=self.registry
         )
         self.cards_sub_failed_total = Counter(
             "cards_sub_failed_total", "Card shards with no usable card", registry=self.registry
@@ -88,7 +89,7 @@ class MetricsRecorder:
             "cards_dropped_total", "Cards dropped in sharding and merge", registry=self.registry
         )
         self.cards_sub_calls = Histogram(
-            "cards_sub_calls", "Card shards per build", registry=self.registry
+            "cards_sub_calls_per_build", "Card shards per build", registry=self.registry
         )
         self.cards_difficulty_calibrated_total = Counter(
             "cards_difficulty_calibrated_total", "Card builds with calibrated difficulty labels",

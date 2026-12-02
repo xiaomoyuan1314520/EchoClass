@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import re
+import threading
 from collections import deque
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -87,16 +88,20 @@ class ASRStats:
 @dataclass
 class SegmentQueue:
     items: deque[Segment] = field(default_factory=deque)
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
 
     def append(self, segment: Segment) -> None:
-        self.items.append(segment)
+        with self._lock:
+            self.items.append(segment)
 
     def all(self) -> list[Segment]:
-        return list(self.items)
+        with self._lock:
+            return list(self.items)
 
     def between(self, start_ts: float, end_ts: float) -> list[Segment]:
         """取出与该时间段相交的片段，不切音频、不丢片段。"""
-        return [s for s in self.items if s.end_ts > start_ts and s.start_ts <= end_ts]
+        with self._lock:
+            return [s for s in self.items if s.end_ts > start_ts and s.start_ts <= end_ts]
 
     @staticmethod
     def bounds(segments: Iterable[Segment]) -> tuple[float, float] | None:

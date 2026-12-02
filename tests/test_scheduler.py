@@ -372,6 +372,45 @@ def test_logs_are_bounded() -> None:
     assert len(scheduler.logs()) == 200
 
 
+def test_scheduler_logs_concurrent_reads() -> None:
+    import threading
+
+    queue = SegmentQueue()
+    queue.append(seg(1, 0.0, 2.0))
+    client = RecordingClient(output=bad_notes())
+    scheduler = WindowScheduler(client, queue)
+    errors: list[Exception] = []
+    done = threading.Event()
+
+    def writer() -> None:
+        try:
+            for now in range(250):
+                scheduler.tick(float(now), force=True)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            done.set()
+
+    def reader() -> None:
+        try:
+            while not done.is_set():
+                snap = scheduler.logs()
+                assert isinstance(snap, tuple)
+                assert len(snap) <= MAX_LOG_ENTRIES
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    t_w = threading.Thread(target=writer)
+    t_r = threading.Thread(target=reader)
+    t_w.start()
+    t_r.start()
+    t_w.join(15)
+    t_r.join(15)
+
+    assert not errors, f"日志并发读取异常: {errors}"
+    assert len(scheduler.logs()) == MAX_LOG_ENTRIES
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

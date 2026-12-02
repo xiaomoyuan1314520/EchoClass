@@ -7,6 +7,7 @@ window_start/window_end 由选中段的 min(start_ts)/max(end_ts) 决定。
 """
 from __future__ import annotations
 
+import threading
 from collections import deque
 from dataclasses import dataclass
 from typing import Literal
@@ -86,6 +87,7 @@ class WindowScheduler:
         self._last_emit_ts: float | None = None
         self._consecutive_failures = 0
         self._logs: deque[SchedulerLogEntry] = deque(maxlen=MAX_LOG_ENTRIES)
+        self._logs_lock = threading.Lock()
         self._counts = {
             "windows_ok": 0,
             "windows_failed": 0,
@@ -102,7 +104,8 @@ class WindowScheduler:
         return SchedulerStats(**self._counts)
 
     def logs(self) -> tuple[SchedulerLogEntry, ...]:
-        return tuple(self._logs)
+        with self._logs_lock:
+            return tuple(self._logs)
 
     def tick(self, now_ts: float, *, force: bool = False) -> WindowResult | None:
         """节拍到达时消费一个预算窗口；未到节拍返回 None。
@@ -151,7 +154,8 @@ class WindowScheduler:
                 result.report.log_summary(), result.message or "", result.attempts,
             )
             logs.append(entry)
-            self._logs.append(entry)
+            with self._logs_lock:
+                self._logs.append(entry)
 
             if self._should_force(pending):
                 dropped, after = self._force_advance(pending, after)
@@ -168,7 +172,8 @@ class WindowScheduler:
                     (), drop_message, 0,
                 )
                 logs.append(drop_entry)
-                self._logs.append(drop_entry)
+                with self._logs_lock:
+                    self._logs.append(drop_entry)
 
         self._watermark = after
         return WindowResult(

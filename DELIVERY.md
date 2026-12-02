@@ -19,7 +19,7 @@
 | `genanki` | `>=0.13,<1` | `.apkg` 导出 |
 | `prometheus_client` | `>=0.20,<1` | 指标文本导出 |
 
-分片生成使云端调用次数约等于笔记条目数，成本随条目数线性增长；实测 5 条笔记约 10~18 次子调用，预算按「条目数 × 3」估上限。观测看 `cards_sub_calls_total`、`cards_sub_calls` 直方图与 `cards_sub_failed_total`。
+分片生成使云端调用次数约等于笔记条目数，成本随条目数线性增长；实测 5 条笔记约 10~18 次子调用，预算按「条目数 × 3」估上限。观测看 `cards_sub_calls_total`（Counter，原 Gauge 语义已修正为单调累计总数，对外指标名不变）、`cards_sub_calls_per_build`（Histogram，单次构建子调用分布，原名 `cards_sub_calls` 因与 Counter family 冲突更名）与 `cards_sub_failed_total`。
 
 ## 3. 线程模型
 

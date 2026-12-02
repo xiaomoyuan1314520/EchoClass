@@ -82,13 +82,28 @@ def test_snapshot_matches_counters_and_optional_records() -> None:
     assert snapshot["cards_sub_failed_total"] == 1.0
     assert snapshot["cards_dropped_total"] == 1.0
     assert snapshot["cards_difficulty_calibrated_total"] == 0.0
-    assert snapshot["cards_sub_calls"]["count"] == 1.0
-    assert snapshot["cards_sub_calls"]["sum"] == 3.0
+    assert snapshot["cards_sub_calls_per_build"]["count"] == 1.0
+    assert snapshot["cards_sub_calls_per_build"]["sum"] == 3.0
     assert snapshot["retrieval_bypass_total"] == 1.0
     assert snapshot["retrieval_not_found_total"] == 1.0
     assert snapshot["retrieval_kept_chars"]["count"] == 1.0
     assert snapshot["retrieval_kept_chars"]["sum"] == 128.0
     assert snapshot["cards_sufficient_total"] == {"true": 1.0}
+
+
+def test_cards_sub_calls_total_is_counter() -> None:
+    recorder = MetricsRecorder()
+    recorder.record_cards(PipelineResult(
+        ok=True, data={"coverage": {"sufficient": True}}, reason="ok", sub_calls=4,
+    ))
+    recorder.record_cards(PipelineResult(
+        ok=True, data={"coverage": {"sufficient": True}}, reason="ok", sub_calls=2,
+    ))
+    text = recorder.render()
+    assert "# TYPE cards_sub_calls_total counter" in text
+    families = {metric.name: metric.type for metric in recorder.registry.collect()}
+    assert families["cards_sub_calls"] == "counter"
+    assert recorder.snapshot()["cards_sub_calls_total"] == 6.0
 
 
 def main() -> int:

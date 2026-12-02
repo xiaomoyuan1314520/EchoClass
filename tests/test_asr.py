@@ -224,6 +224,43 @@ def test_empty_text_is_dropped_and_counted() -> None:
         assert collector.stats().received == 3
 
 
+def test_segment_queue_concurrent_stress() -> None:
+    import threading
+    from app.asr import Segment, SegmentQueue
+
+    queue = SegmentQueue()
+    errors: list[Exception] = []
+    done = threading.Event()
+
+    def writer() -> None:
+        try:
+            for idx in range(1, 10001):
+                queue.append(Segment(idx, f"c{idx}", float(idx), float(idx + 1), "", "片段", "片段"))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            done.set()
+
+    def reader() -> None:
+        try:
+            while not done.is_set():
+                snap = queue.all()
+                window = queue.between(0.0, 5000.0)
+                assert isinstance(snap, list) and isinstance(window, list)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    t_w = threading.Thread(target=writer)
+    t_r = threading.Thread(target=reader)
+    t_w.start()
+    t_r.start()
+    t_w.join(15)
+    t_r.join(15)
+
+    assert not errors, f"并发访问异常: {errors}"
+    assert len(queue.all()) == 10000
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
