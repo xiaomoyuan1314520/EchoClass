@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import re
 import sys
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -70,6 +72,8 @@ class ChatOptions:
     max_retries: int = 2
     json_mode: bool = True
     timeout_sec: float | None = None
+    deadline: float | None = None
+    cancel_event: threading.Event | None = None
 
 
 def _map_sdk_error(exc: APIError) -> ApiError:
@@ -99,8 +103,20 @@ class OpenAIClient:
             env_hint = f"（请配置环境变量 {self.endpoint.api_key_env}）" if self.endpoint.api_key_env else ""
             raise DegradedMode(f"{degraded_message}{env_hint}")
 
+    def _effective_timeout(self, opts: ChatOptions) -> float | None:
+        if opts.cancel_event is not None and opts.cancel_event.is_set():
+            raise ApiError(0, "调用已取消")
+        timeout = opts.timeout_sec
+        if opts.deadline is None:
+            return timeout
+        remaining = opts.deadline - time.monotonic()
+        if remaining <= 0:
+            raise ApiError(0, "调用总预算已耗尽")
+        cap = self.timeout if timeout is None else timeout
+        return min(cap, remaining)
+
     # ---- 文本 / JSON ----------------------------------------------
-    def _call_chat(self, sdk, payload: dict[str, Any]):
+    def _call_chat(self, sdk, payload: dict[str, Any], opts: ChatOptions):
         """发起请求；服务端不认识 response_format 时剔除该参数降级重发一次。
 
         vLLM / Ollama / 各家网关对 json_object 的支持不一致，现场不该为此改配置再重启。
@@ -109,6 +125,8 @@ class OpenAIClient:
             return sdk.chat.completions.create(**payload)
         except APIStatusError as exc:
             if "response_format" in payload and exc.status_code in (400, 404, 422):
+                retry_timeout = self._effective_timeout(opts)
+                retry_sdk = self._sdk.with_options(timeout=retry_timeout) if retry_timeout is not None else sdk
                 retry_payload = dict(payload)
                 retry_payload.pop("response_format", None)
                 print(
@@ -117,7 +135,7 @@ class OpenAIClient:
                     file=sys.stderr,
                 )
                 try:
-                    return sdk.chat.completions.create(**retry_payload)
+                    return retry_sdk.chat.completions.create(**retry_payload)
                 except APIError as retry_exc:
                     raise _map_sdk_error(retry_exc) from retry_exc
             raise _map_sdk_error(exc) from exc
@@ -127,6 +145,7 @@ class OpenAIClient:
     def chat(self, messages: list[dict], opts: ChatOptions | None = None) -> str:
         opts = opts or ChatOptions()
         self._require_key(DEGRADED_LLM)
+        effective_timeout = self._effective_timeout(opts)
         payload: dict[str, Any] = {
             "model": self.endpoint.model_name,
             "messages": messages,
@@ -136,9 +155,9 @@ class OpenAIClient:
         if opts.json_mode:
             payload["response_format"] = {"type": "json_object"}
         sdk = self._sdk
-        if opts.timeout_sec is not None:
-            sdk = self._sdk.with_options(timeout=opts.timeout_sec)
-        response = self._call_chat(sdk, payload)
+        if effective_timeout is not None:
+            sdk = self._sdk.with_options(timeout=effective_timeout)
+        response = self._call_chat(sdk, payload, opts)
         try:
             return response.choices[0].message.content or ""
         except (AttributeError, KeyError, IndexError, TypeError) as exc:
@@ -146,7 +165,7 @@ class OpenAIClient:
 
     def chat_json(self, system_prompt: str, user_content: str,
                   opts: ChatOptions | None = None) -> dict:
-        """返回已解析的 JSON；解析失败时带错误信息重试一次。"""
+        """返回已解析的 JSON；解析失败时在共享 deadline 内重试。"""
         opts = opts or ChatOptions()
         messages = [
             {"role": "system", "content": system_prompt},
@@ -154,6 +173,8 @@ class OpenAIClient:
         ]
         last_error: Exception | None = None
         for attempt in range(opts.max_retries + 1):
+            if attempt > 0:
+                self._effective_timeout(opts)
             text = self.chat(messages, opts)
             try:
                 return extract_json(text)

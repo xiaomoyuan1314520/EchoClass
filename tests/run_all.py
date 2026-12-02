@@ -17,6 +17,7 @@ import test_card_normalization  # noqa: E402
 import test_cards_sharded  # noqa: E402
 import test_client_sdk  # noqa: E402
 import test_contracts  # noqa: E402
+import test_deadlines  # noqa: E402
 import test_e2e_smoke  # noqa: E402
 import test_live_rules  # noqa: E402
 import test_metrics  # noqa: E402
@@ -34,6 +35,7 @@ def main() -> int:
                 + test_card_normalization.main() + test_cards_sharded.main()
                 + test_live_rules.main() + test_retrieval.main()
                 + test_anki.main() + test_metrics.main() + test_privacy.main()
+                + test_deadlines.main()
                 + test_service.main() + test_schemas.main()
                 + test_validator_regressions.main() + test_types.main()
                 + test_asr.main() + test_scheduler.main()

@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Callable
 
+from . import pipeline
 from .asr import ASRCollector
 from .audio_source import AudioSource
 from .client import ChatOptions, OpenAIClient, build_clients
@@ -51,6 +52,7 @@ class Service:
         self._stop_capture = threading.Event()
         self._stop_scheduler = threading.Event()
         self._stop_push = threading.Event()
+        self._inflight_deadline: float | None = None
         self._threads = [
             threading.Thread(target=self._capture_loop, name="echoclass-capture", daemon=True),
             threading.Thread(target=self._scheduler_loop, name="echoclass-scheduler", daemon=True),
@@ -65,15 +67,21 @@ class Service:
         for thread in self._threads:
             thread.start()
 
-    def stop(self, timeout: float = 10.0) -> None:
+    def stop(self, timeout: float | None = None) -> None:
         if not self._started:
             return
         self._stop_capture.set()
-        self._join(0, timeout)
         self._stop_scheduler.set()
-        self._join(1, timeout)
+        capture_timeout = 10.0 if timeout is None else timeout
+        self._join(0, capture_timeout)
+        inflight_deadline = self._inflight_deadline
+        remaining = max(0.0, inflight_deadline - time.monotonic()) if inflight_deadline is not None else 0.0
+        base_sched_timeout = (pipeline.RECON_BUDGET + 1.0) if timeout is None else timeout
+        sched_timeout = max(base_sched_timeout, remaining + 1.0)
+        self._join(1, sched_timeout)
         self._stop_push.set()
-        self._join(2, timeout)
+        push_timeout = 10.0 if timeout is None else timeout
+        self._join(2, push_timeout)
         self._source.close()
 
     def feed_pcm(self, frame: bytes) -> None:
@@ -112,9 +120,14 @@ class Service:
                 self._collect.ingest(chunk)
 
     def _warmup(self) -> None:
-        opts = ChatOptions(max_tokens=1, timeout_sec=120.0, max_retries=0, json_mode=False)
+        opts = ChatOptions(
+            max_tokens=1, timeout_sec=120.0, max_retries=0, json_mode=False,
+            cancel_event=self._stop_scheduler,
+        )
         last_error: Exception | None = None
         for _ in range(2):
+            if self._stop_scheduler.is_set():
+                return
             try:
                 self._llm_client.chat([{"role": "user", "content": "ping"}], opts)
                 self._warmup_state = "ready"
@@ -128,7 +141,11 @@ class Service:
         self._warmup()
         while not self._stop_scheduler.is_set():
             now_ts = 0.0 if self._origin is None else time.monotonic() - self._origin
-            result = self._scheduler.tick(now_ts)
+            self._inflight_deadline = time.monotonic() + pipeline.RECON_BUDGET
+            try:
+                result = self._scheduler.tick(now_ts, stop_event=self._stop_scheduler)
+            finally:
+                self._inflight_deadline = None
             if result is not None and result.pipeline is not None:
                 self.metrics.record_window(result)
                 self._view_queue.put(self._to_view(result))

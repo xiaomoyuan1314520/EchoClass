@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import copy
 import re
+import threading
+import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Literal
 
 from . import validators
@@ -18,9 +20,12 @@ from .payload import compose_cards_input, compose_rag_input, compose_window_inpu
 from .prompts import load_prompt
 from .retrieval import select_slices
 
+RECON_BUDGET = 20.0
+RAG_BUDGET = 20.0
+
 DEFAULT_OPTIONS = {
-    "recon": ChatOptions(temperature=0.2, max_tokens=1200, timeout_sec=20.0),
-    "rag": ChatOptions(temperature=0.1, max_tokens=900, timeout_sec=20.0),
+    "recon": ChatOptions(temperature=0.2, max_tokens=1200, timeout_sec=RECON_BUDGET),
+    "rag": ChatOptions(temperature=0.1, max_tokens=900, timeout_sec=RAG_BUDGET),
     "cards": ChatOptions(temperature=0.3, max_tokens=2500, timeout_sec=120.0),
 }
 
@@ -47,14 +52,40 @@ class PipelineResult:
 def _attempt(client: OpenAIClient, prompt: str, user_content: str,
              validate: Callable[[dict], validators.Report],
              opts: ChatOptions, max_attempts: int = 2,
-             normalize: Callable[[dict], tuple[dict, bool, bool]] | None = None) -> PipelineResult:
+             normalize: Callable[[dict], tuple[dict, bool, bool]] | None = None,
+             budget_sec: float | None = None,
+             stop_event: threading.Event | None = None) -> PipelineResult:
     content = user_content
     last_report = validators.Report()
     last_data: dict | None = None
     was_normalized = False
+    deadline = (time.monotonic() + budget_sec) if budget_sec is not None else opts.deadline
+    attempts_done = 0
     for attempt in range(1, max_attempts + 1):
+        if stop_event is not None and stop_event.is_set():
+            if attempts_done == 0:
+                return PipelineResult(ok=False, report=last_report, attempts=0,
+                                      message="服务正在停止，已取消模型调用", reason="api_error")
+            break
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                if attempts_done == 0:
+                    return PipelineResult(ok=False, report=last_report, attempts=0,
+                                          message="模型服务调用超时（预算耗尽）", reason="api_error")
+                break
+            single_cap = opts.timeout_sec if opts.timeout_sec is not None else remaining
+            call_opts = replace(
+                opts,
+                timeout_sec=min(single_cap, remaining),
+                deadline=deadline,
+                cancel_event=stop_event or opts.cancel_event,
+            )
+        else:
+            call_opts = replace(opts, cancel_event=stop_event or opts.cancel_event)
+        attempts_done = attempt
         try:
-            data = client.chat_json(prompt, content, opts)
+            data = client.chat_json(prompt, content, call_opts)
         except DegradedMode as exc:
             return PipelineResult(ok=False, report=last_report, attempts=attempt,
                                   message=exc.user_message, reason="degraded")
@@ -81,33 +112,39 @@ def _attempt(client: OpenAIClient, prompt: str, user_content: str,
         )
     if last_report.ok:
         return PipelineResult(ok=True, data=last_data, report=last_report,
-                              attempts=max_attempts, reason="ok",
+                              attempts=attempts_done or max_attempts, reason="ok",
                               was_normalized=was_normalized)
-    return PipelineResult(ok=False, report=last_report, attempts=max_attempts,
+    return PipelineResult(ok=False, report=last_report, attempts=attempts_done or max_attempts,
                           message="语义校验未通过，已返回空结果", reason="invalid",
                           was_normalized=was_normalized)
 
 
 def recon_window(client: OpenAIClient, window_start: float, window_end: float,
-                 segments: list[dict], max_attempts: int = 2) -> PipelineResult:
-    """用途一：30 秒滚动窗口 → 结构化笔记 JSON。"""
+                 segments: list[dict], max_attempts: int = 2,
+                 budget_sec: float = RECON_BUDGET,
+                 stop_event: threading.Event | None = None) -> PipelineResult:
+    """用途一：30 秒滚动窗口 → 结构化笔记 JSON（含重试总预算封顶）。"""
     raw = compose_window_input(window_start, window_end, segments)
     return _attempt(client, load_prompt("recon"), raw,
                     lambda data: validators.validate_notes(raw, data),
-                    DEFAULT_OPTIONS["recon"], max_attempts)
+                    DEFAULT_OPTIONS["recon"], max_attempts,
+                    budget_sec=budget_sec, stop_event=stop_event)
 
 
 def answer_question(client: OpenAIClient, question: str, notes: dict,
                     slices: list[dict], max_attempts: int = 2,
-                    pretrim: bool = True) -> PipelineResult:
-    """用途二：课后追问 → 带课堂时间戳回链的答案。"""
+                    pretrim: bool = True,
+                    budget_sec: float = RAG_BUDGET,
+                    stop_event: threading.Event | None = None) -> PipelineResult:
+    """用途二：课后追问 → 带课堂时间戳回链的答案（含重试总预算封顶）。"""
     if pretrim:
         slices = select_slices(question, notes, slices).selected
     raw = compose_rag_input(question, notes, slices)
     slices_text = raw[raw.find("SLICES:"):] if "SLICES:" in raw else ""
     return _attempt(client, load_prompt("rag"), raw,
                     lambda data: validators.validate_rag(slices_text, data),
-                    DEFAULT_OPTIONS["rag"], max_attempts)
+                    DEFAULT_OPTIONS["rag"], max_attempts,
+                    budget_sec=budget_sec, stop_event=stop_event)
 
 
 def _normalize_cards(data: dict, notes: dict) -> tuple[dict, bool, bool]:

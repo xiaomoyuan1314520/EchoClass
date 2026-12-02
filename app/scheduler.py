@@ -107,7 +107,8 @@ class WindowScheduler:
         with self._logs_lock:
             return tuple(self._logs)
 
-    def tick(self, now_ts: float, *, force: bool = False) -> WindowResult | None:
+    def tick(self, now_ts: float, *, force: bool = False,
+             stop_event: threading.Event | None = None) -> WindowResult | None:
         """节拍到达时消费一个预算窗口；未到节拍返回 None。
 
         now_ts 必须与 Segment.start_ts 同一时间基准。
@@ -128,7 +129,8 @@ class WindowScheduler:
         window_start = min(seg.start_ts for seg in selected)
         window_end = max(seg.end_ts for seg in selected)
         result = pipeline.recon_window(
-            self._client, window_start, window_end, self._queue.payloads(selected)
+            self._client, window_start, window_end, self._queue.payloads(selected),
+            stop_event=stop_event,
         )
         self._last_emit_ts = now_ts
 
