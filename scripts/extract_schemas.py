@@ -18,6 +18,7 @@ SOURCES = {
     "01-realtime-semantic-recon.md": "notes.schema.json",
     "02-post-class-rag.md": "rag.schema.json",
     "03-review-cards.md": "cards.schema.json",
+    "04-asr-correction.md": "correction.schema.json",
 }
 FENCE_RE = re.compile(r"```json\s*\n(.*?)\n```", re.S)
 

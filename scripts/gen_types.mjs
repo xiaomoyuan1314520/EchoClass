@@ -13,6 +13,7 @@ const SOURCES = [
   { schema: 'notes.schema.json', name: 'Notes', prompt: 'prompts/01-realtime-semantic-recon.md', page: '实时窗口页' },
   { schema: 'rag.schema.json', name: 'Rag', prompt: 'prompts/02-post-class-rag.md', page: '课后追问页' },
   { schema: 'cards.schema.json', name: 'Cards', prompt: 'prompts/03-review-cards.md', page: '复习卡片页' },
+  { schema: 'correction.schema.json', name: 'Correction', prompt: 'prompts/04-asr-correction.md', page: 'ASR 纠错旁路' },
 ];
 
 const HEADER = [

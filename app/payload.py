@@ -54,3 +54,31 @@ def compose_rag_input(question: str, notes: dict, slices: Iterable[dict]) -> str
 def compose_cards_input(notes: dict) -> str:
     """用途三输入：单个笔记 JSON 对象。"""
     return json.dumps(notes, ensure_ascii=False, indent=2)
+
+
+def _seg_field(seg: object, name: str, default: object = None) -> object:
+    if isinstance(seg, dict):
+        return seg.get(name, default)
+    return getattr(seg, name, default)
+
+
+def _corr_line(seg: object) -> str:
+    seq = int(_seg_field(seg, "seq"))  # type: ignore[arg-type]
+    start_ts = float(_seg_field(seg, "start_ts"))  # type: ignore[arg-type]
+    end_ts = float(_seg_field(seg, "end_ts"))  # type: ignore[arg-type]
+    prefix = _speaker_prefix(_seg_field(seg, "speaker", ""))
+    raw_text = _seg_field(seg, "raw_text", None)
+    text = raw_text if raw_text not in (None, "") else _seg_field(seg, "text", "")
+    return f"#{seq} [{_fmt_ts(start_ts)}-{_fmt_ts(end_ts)}] {prefix}{text}"
+
+
+def compose_correction_input(segments: Iterable[object], *,
+                             context: Iterable[object] = (),
+                             glossary: Iterable[str] = ()) -> str:
+    """用途四输入：GLOSSARY / CONTEXT / SEGMENTS 三或四段，保留原始转写。"""
+    terms = [str(term).strip() for term in glossary if str(term).strip()]
+    lines = [f"GLOSSARY: {'|'.join(terms)}" if terms else "GLOSSARY:", "CONTEXT:"]
+    lines.extend(_corr_line(seg) for seg in context)
+    lines.append("SEGMENTS:")
+    lines.extend(_corr_line(seg) for seg in segments)
+    return "\n".join(lines)

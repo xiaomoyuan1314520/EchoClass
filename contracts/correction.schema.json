@@ -1,0 +1,22 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version","edits"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0" },
+    "edits": { "type": "array", "maxItems": 20, "items": { "$ref": "#/definitions/edit" } }
+  },
+  "definitions": {
+    "edit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq","from","to"],
+      "properties": {
+        "seq":  { "type": "integer", "minimum": 1 },
+        "from": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "to":   { "type": "string", "minLength": 1, "maxLength": 16 }
+      }
+    }
+  }
+}

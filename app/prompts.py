@@ -13,6 +13,7 @@ PROMPT_FILES = {
     "recon": "01-realtime-semantic-recon.md",
     "rag": "02-post-class-rag.md",
     "cards": "03-review-cards.md",
+    "correction": "04-asr-correction.md",
 }
 
 FORBIDDEN_LITERALS = ("dashscope", "127.0.0.1", "localhost", "api_key=", "api-key=", "vllm.ai")

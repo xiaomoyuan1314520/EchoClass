@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from jsonschema import Draft7Validator
+from pypinyin import Style, pinyin
 
 CJK = re.compile(r"[\u4e00-\u9fff]")
 SEG_RE = re.compile(
@@ -37,20 +38,21 @@ PURPOSE_CODES = {
     "notes": "R0",
     "rag": "G0",
     "cards": "C0",
+    "correction": "P1",
 }
 KEYWORD_CODES = {
-    "required":   {"notes": "R7", "rag": "G0", "cards": "C0"},
-    "type":       {"notes": "R7", "rag": "G0", "cards": "C0"},
-    "pattern":    {"notes": "R5", "rag": "G1", "cards": "C0"},
-    "enum":       {"notes": "R0", "rag": "G0", "cards": "C0"},
-    "const":      {"notes": "R0", "rag": "G0", "cards": "C0"},
-    "additionalProperties": {"notes": "R0", "rag": "G0", "cards": "C0"},
-    "minLength":  {"notes": "R0", "rag": "G0", "cards": "C0"},
-    "maxLength":  {"notes": "R0", "rag": "G0", "cards": "C0"},
-    "minimum":    {"notes": "R0", "rag": "G0", "cards": "C0"},
-    "maximum":    {"notes": "R0", "rag": "G0", "cards": "C0"},
-    "minItems":   {"notes": "R6", "rag": "G0", "cards": "C0"},
-    "maxItems":   {"notes": "R6", "rag": "G8", "cards": "C1"},
+    "required":   {"notes": "R7", "rag": "G0", "cards": "C0", "correction": "P1"},
+    "type":       {"notes": "R7", "rag": "G0", "cards": "C0", "correction": "P1"},
+    "pattern":    {"notes": "R5", "rag": "G1", "cards": "C0", "correction": "P1"},
+    "enum":       {"notes": "R0", "rag": "G0", "cards": "C0", "correction": "P1"},
+    "const":      {"notes": "R0", "rag": "G0", "cards": "C0", "correction": "P1"},
+    "additionalProperties": {"notes": "R0", "rag": "G0", "cards": "C0", "correction": "P1"},
+    "minLength":  {"notes": "R0", "rag": "G0", "cards": "C0", "correction": "P1"},
+    "maxLength":  {"notes": "R0", "rag": "G0", "cards": "C0", "correction": "P1"},
+    "minimum":    {"notes": "R0", "rag": "G0", "cards": "C0", "correction": "P1"},
+    "maximum":    {"notes": "R0", "rag": "G0", "cards": "C0", "correction": "P1"},
+    "minItems":   {"notes": "R6", "rag": "G0", "cards": "C0", "correction": "P1"},
+    "maxItems":   {"notes": "R6", "rag": "G8", "cards": "C1", "correction": "P1"},
 }
 PROPERTY_CODES = {
     ("rag", ("conflict",)): "G11",
@@ -562,4 +564,229 @@ def validate_cards(notes: dict, obj: Any, raw_output: str | None = None) -> Repo
         rep.error("C9", "笔记含 definitions，但没有 definition 类型卡", "missing_definition_card")
     if any(r["category"] == "todos" for r in refs.values()) and "assignment" not in types_present:
         rep.error("C9", "笔记含 todos，但没有 assignment 类型卡", "missing_assignment_card")
+    return rep
+
+
+# ---------------------------------------------------------------- 用途四：ASR 纠错
+CORR_SEG_RE = re.compile(
+    r"^#(\d+)\s+\[(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\]\s(?:[^\s:：]{1,12}[:：]\s)?(.*)$"
+)
+CORR_DIGITS = frozenset("0123456789零〇一二两三四五六七八九十百千万亿")
+CORR_SYMBOLS = "=<>+-*/^()[]{}\\_|＞＜＝≥≤≠±×÷√²"
+_ASCII_ALPHA_RE = re.compile(r"[A-Za-z]")
+
+
+def parse_correction_input(raw: str) -> dict[str, Any]:
+    """解析纠错输入文本，返回 glossary / context / segments / all_text。"""
+    glossary: list[str] = []
+    context: dict[int, str] = {}
+    segments: dict[int, str] = {}
+    section: str | None = None
+    for line in (raw or "").splitlines():
+        stripped = line.strip()
+        if section is None and (stripped.startswith("GLOSSARY:") or stripped.startswith("GLOSSARY：")):
+            raw_terms = line.split(":", 1)[1] if ":" in line else line.split("：", 1)[1]
+            glossary = [item.strip() for item in raw_terms.split("|") if item.strip()]
+            continue
+        if stripped in {"CONTEXT:", "CONTEXT："}:
+            section = "context"
+            continue
+        if stripped in {"SEGMENTS:", "SEGMENTS："}:
+            section = "segments"
+            continue
+        if section in {"context", "segments"}:
+            match = CORR_SEG_RE.match(line)
+            if match:
+                seq = int(match.group(1))
+                body = match.group(4)
+                if section == "context":
+                    context[seq] = body
+                else:
+                    segments[seq] = body
+    all_text = "\n".join([*context.values(), *segments.values()])
+    return {
+        "glossary": glossary,
+        "context": context,
+        "segments": segments,
+        "all_text": all_text,
+    }
+
+
+def _p6_tokens(text: str) -> list[tuple[bool, str]]:
+    """去空白后分词：每个汉字单独为记号，连续非汉字合并为一个记号。"""
+    tokens: list[tuple[bool, str]] = []
+    buf: list[str] = []
+    for ch in norm(text):
+        if "\u4e00" <= ch <= "\u9fff":
+            if buf:
+                tokens.append((False, "".join(buf)))
+                buf.clear()
+            tokens.append((True, ch))
+        else:
+            buf.append(ch)
+    if buf:
+        tokens.append((False, "".join(buf)))
+    return tokens
+
+
+def _levenshtein(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, start=1):
+        cur = [i]
+        for j, cb in enumerate(b, start=1):
+            cost = 0 if ca == cb else 1
+            cur.append(min(cur[-1] + 1, prev[j] + 1, prev[j - 1] + cost))
+        prev = cur
+    return prev[-1]
+
+
+def _hanzi_pinyin_close(ch1: str, ch2: str) -> bool:
+    """多音字（heteronym=True）任意无声调读音编辑距离 <= 2 即通过。"""
+    if ch1 == ch2:
+        return True
+    p1s = pinyin(ch1, style=Style.NORMAL, heteronym=True)[0]
+    p2s = pinyin(ch2, style=Style.NORMAL, heteronym=True)[0]
+    return min(_levenshtein(p1, p2) for p1 in p1s for p2 in p2s) <= 2
+
+
+def _is_subsequence(needle: str, haystack: str) -> bool:
+    it = iter(haystack)
+    return all(ch in it for ch in needle)
+
+
+def validate_correction(raw_input: str, obj: Any, raw_output: str | None = None) -> Report:
+    """校验 prompts/04 输出：P1~P9 为 error，W1/W2 为 warning，摘要通道严格脱敏。"""
+    rep = Report()
+    _check_schema("correction", obj, rep)
+    if raw_output is not None and not is_pure_json(raw_output):
+        rep.error("P1", "输出不是纯 JSON（含围栏或前后文字）", "not_pure_json")
+    if not isinstance(obj, dict):
+        return rep
+
+    parsed = parse_correction_input(raw_input)
+    glossary: list[str] = parsed["glossary"]
+    context: dict[int, str] = parsed["context"]
+    segments: dict[int, str] = parsed["segments"]
+    all_text: str = parsed["all_text"]
+    alpha_glossary = [term for term in glossary if _ASCII_ALPHA_RE.search(term)]
+
+    edits = obj.get("edits")
+    if not isinstance(edits, list):
+        return rep
+
+    per_seq_spans: dict[int, list[tuple[int, int, int]]] = {}
+    per_seq_count: dict[int, int] = {}
+
+    for index, edit in enumerate(edits):
+        if not isinstance(edit, dict):
+            continue
+        seq = edit.get("seq")
+        src = edit.get("from")
+        dst = edit.get("to")
+        if not (isinstance(seq, int) and not isinstance(seq, bool)
+                and isinstance(src, str) and isinstance(dst, str)):
+            continue
+
+        # P9 首尾空白与换行/制表符检查
+        if (not src or not dst or src != src.strip() or dst != dst.strip()
+                or any(ch in text for text in (src, dst) for ch in ("\n", "\r", "\t"))):
+            rep.error("P9", f"edits[{index}] 的 from 或 to 首尾含空白或含换行/制表符",
+                      f"edits[{index}] invalid_whitespace")
+
+        # P2 seq 必须在 SEGMENTS 段
+        if seq not in segments:
+            if seq in context:
+                rep.error("P2", f"edits[{index}].seq={seq} 来自 CONTEXT 段，禁止输出补丁",
+                          f"edits[{index}] seq_in_context seq={seq}")
+            else:
+                rep.error("P2", f"edits[{index}].seq={seq} 在 SEGMENTS 段中不存在",
+                          f"edits[{index}] seq_not_found seq={seq}")
+        else:
+            per_seq_count[seq] = per_seq_count.get(seq, 0) + 1
+            body = segments[seq]
+            hits = body.count(src) if src else 0
+            if hits == 0:
+                rep.error("P3", f"edits[{index}] seq={seq} 中未找到 from（长度 {len(src)}）",
+                          f"edits[{index}] from_not_found seq={seq} len={len(src)}")
+            elif hits > 1:
+                rep.error("P3", f"edits[{index}] seq={seq} 中 from 命中 {hits} 次，须扩展至唯一",
+                          f"edits[{index}] from_ambiguous seq={seq} hits={hits} len={len(src)}")
+            else:
+                start = body.find(src)
+                per_seq_spans.setdefault(seq, []).append((start, start + len(src), index))
+
+        # P4 from != to 且互不为子串
+        if src == dst or (src and dst and (src in dst or dst in src)):
+            rep.error("P4", f"edits[{index}] from 与 to 相等或互为子串",
+                      f"edits[{index}] identity_or_substring from_len={len(src)} to_len={len(dst)}")
+
+        # P6 音近与 W1 带字母术语豁免
+        if any(term in dst for term in alpha_glossary):
+            rep.warn("W1", f"edits[{index}] seq={seq} 命中带字母术语表豁免 P6",
+                     f"edits[{index}] alpha_glossary_p6_exempt seq={seq}")
+        else:
+            tok1, tok2 = _p6_tokens(src), _p6_tokens(dst)
+            if len(tok1) != len(tok2):
+                rep.error("P6", f"edits[{index}] 音近记号长度不一致 ({len(tok1)} vs {len(tok2)})",
+                          f"edits[{index}] p6_token_length_mismatch len1={len(tok1)} len2={len(tok2)}")
+            else:
+                diff_count = 0
+                non_hanzi_bad = False
+                pinyin_bad = False
+                for (is_c1, t1), (is_c2, t2) in zip(tok1, tok2):
+                    if t1 != t2:
+                        diff_count += 1
+                    if is_c1 and is_c2:
+                        if not _hanzi_pinyin_close(t1, t2):
+                            pinyin_bad = True
+                    elif t1 != t2:
+                        non_hanzi_bad = True
+                if non_hanzi_bad:
+                    rep.error("P6", f"edits[{index}] 非汉字记号未能逐字一致",
+                              f"edits[{index}] p6_non_hanzi_mismatch")
+                if pinyin_bad:
+                    rep.error("P6", f"edits[{index}] 对应汉字无声调拼音编辑距离超过 2",
+                              f"edits[{index}] p6_pinyin_distance_exceeded")
+                if diff_count > 3:
+                    rep.error("P6", f"edits[{index}] 字不同的位置达 {diff_count} 个，超过上限 3",
+                              f"edits[{index}] p6_diff_positions_exceeded count={diff_count}")
+
+        # P7 数字保真
+        d_from = "".join(ch for ch in src if ch in CORR_DIGITS)
+        d_to = "".join(ch for ch in dst if ch in CORR_DIGITS)
+        if d_from and not _is_subsequence(d_from, d_to):
+            rep.error("P7", f"edits[{index}] 改动或删减了 from 中的数字字符",
+                      f"edits[{index}] p7_digit_fidelity from_digits={len(d_from)} to_digits={len(d_to)}")
+
+        # P8 符号保真
+        if any(dst.count(sym) > src.count(sym) for sym in CORR_SYMBOLS):
+            rep.error("P8", f"edits[{index}] to 中保真符号数量超过 from",
+                      f"edits[{index}] p8_symbol_fidelity")
+
+        # W2 无锚建议提示
+        in_glossary = any(term in dst for term in glossary if term)
+        in_context_or_seg = bool(dst and dst in all_text)
+        if not in_glossary and not in_context_or_seg:
+            rep.warn("W2", f"edits[{index}] seq={seq} 为无锚补丁，仅作为建议展示",
+                     f"edits[{index}] unanchored_suggestion seq={seq} to_len={len(dst)}")
+
+    # P5 同 seq 最多 3 条且位置互不重叠
+    for seq, count in per_seq_count.items():
+        if count > 3:
+            rep.error("P5", f"seq={seq} 输出了 {count} 条补丁，超过上限 3",
+                      f"seq={seq} edit_limit_exceeded count={count}")
+    for seq, spans in per_seq_spans.items():
+        ordered = sorted(spans, key=lambda item: (item[0], item[1], item[2]))
+        for i in range(len(ordered) - 1):
+            _, prev_end, prev_idx = ordered[i]
+            cur_start, _, cur_idx = ordered[i + 1]
+            if prev_end > cur_start:
+                rep.error("P5", f"seq={seq} 中 edits[{prev_idx}] 与 edits[{cur_idx}] 位置重叠",
+                          f"seq={seq} overlapping_spans edits={prev_idx},{cur_idx}")
     return rep

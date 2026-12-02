@@ -2,6 +2,7 @@
 // contracts/notes.schema.json <- prompts/01-realtime-semantic-recon.md -> 实时窗口页
 // contracts/rag.schema.json <- prompts/02-post-class-rag.md -> 课后追问页
 // contracts/cards.schema.json <- prompts/03-review-cards.md -> 复习卡片页
+// contracts/correction.schema.json <- prompts/04-asr-correction.md -> ASR 纠错旁路
 
 export interface Notes {
   schema_version: "1.0";
@@ -60,4 +61,12 @@ export interface Cards {
     uncovered_refs: string[];
     shortfall_reason: string | null;
   };
+}
+
+export interface Correction {
+  schema_version: "1.0";
+  /**
+   * @maxItems 20
+   */
+  edits: Edit[];
 }

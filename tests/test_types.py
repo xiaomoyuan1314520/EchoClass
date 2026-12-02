@@ -16,6 +16,7 @@ SOURCES = {
     "notes.schema.json": "Notes",
     "rag.schema.json": "Rag",
     "cards.schema.json": "Cards",
+    "correction.schema.json": "Correction",
 }
 
 
