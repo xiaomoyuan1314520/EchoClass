@@ -1,7 +1,7 @@
 # HANDOFF · EchoClass 项目状态快照
 
 > 用途：压缩上下文用。新会话只要读这一份 + `AGENTS.md`，就能接着干。
-> 更新时间：2026-12-02（已完成第 13 条基线提交、A1~A12 全量审计、低风险项修复与 B1 选型方案）
+> 更新时间：2026-12-02（已完成批次 1：A9/A6/A7 三个独立 commit；批次 2 步骤 0 因 `tts_*.wav` 原文缺失写入 `[REF_MISSING]` 停点待确认）
 
 ## 1. 项目是什么
 
@@ -9,7 +9,7 @@
 本仓库交付：**提示词层 + 调用契约 + 校验器 + 业务编排**，不含前端 UI、不含真实麦克风驱动。
 最终交付形态是 **DCU 本地部署（vLLM + 本地 ASR）**，开发期可用云端或本机 Ollama。
 
-## 2. 仓库结构（E:\EchoClass，15 个测试套件 / 92 个用例全绿）
+## 2. 仓库结构（E:\EchoClass，17 个测试套件 / 104 个用例全绿）
 
 ```
 prompts/    01 语义重构 / 02 RAG 追问 / 03 复习卡片   ← 只读，单一真相源
@@ -50,6 +50,10 @@ NEXT_STEPS.md 本阶段审计与 B1~B6 优化任务书
 | 10~12 卡片分片与校准 | `prompts/03`【单条目模式】、`build_cards` 按条目 4 线程分片 + 单片救援 + todos 模板兜底 + C9 difficulty 确定性校准 + 观测指标 |
 | 13 ASR 本地化联调 | `scripts/asr_server.py`（wave+numpy 绕开 PyAV 19 + opencc t2s）、`scripts/e2e_audio.py` 与 `tests/fixtures/tts_1~3.wav` 端到端真跑通过 |
 | 14 审计低风险修复 | `11c7f1a`：修复 `Service` 空窗每 50ms 刷屏推送（`result.pipeline is not None`）与 `Service.stop()` / `e2e_audio.py` 未调用 `AudioSource.close()` 导致临时目录残留 |
+| 15 HANDOFF 同步 | `78bbf62`：同步 A1–A12 审计结论与 B1 选型方案 |
+| 16 A9 隐私脱敏 | `32d0e75`：`Report` 双通道（`errors`/`warnings` 供回灌、`log_summary()`/`warning_summary()` 供日志/metrics/对外出口）；`_check_schema` 用 `json_path+validator`；`extract_json` 仅报 `len+pos`；新增 `tests/test_privacy.py` 哨兵测试（4 用例） |
+| 17 A6 并发与 Counter | `98e9496`：`SegmentQueue` 与 `WindowScheduler._logs` 加 `threading.Lock` 返回副本；`cards_sub_calls_total` 改为 `Counter`（直方图更名为 `cards_sub_calls_per_build` 防 family 冲突）；新增 10000 次并发压力测试与 Counter 类型测试 |
+| 18 A7 实时链路时限 | `5762111`：引入共享 `deadline` 与 `cancel_event`，`RECON_BUDGET=20s` / `RAG_BUDGET=20s` 封顶全部内外层重试；`Service.stop()` 置停机标志不再重试且 join 时限 ≥ 在飞剩余预算；新增 `tests/test_deadlines.py`（5 用例） |
 
 ## 5. 真模型与端到端验证现状
 
@@ -90,14 +94,11 @@ Ollama 0.40.19 在 127.0.0.1:11434，模型 qwen2.5:7b-instruct 已就绪
 | A11 真实 service | 不通过（部分已修：空窗 8.5s 推送 137 条空 view 已于 `11c7f1a` 修复；待优：首窗 9.14s 仅含 1 段抢发、次窗 7B 触发 R5 失败、停机阻塞 14.86s） | 高 | 空窗风暴已修；首窗与延迟入 B3 |
 | A12 死代码/占位符 | 通过（精确扫 `TODO/FIXME/XXX/HACK/placeholder/pass #` 仅命中 `NEXT_STEPS.md:50`） | 无 | 结案 |
 
-## 8. 下一步：B1 选型方案（待确认后实施）
+## 8. 批次 2（B1 FunASR）当前停点：`[REF_MISSING]`
 
-- **选型结论**：采用 **FunASR（Paraformer-zh）适配器路线**（通过 `scripts/asr_server.py --backend funasr` 保持 OpenAI `/v1/audio/transcriptions` 契约不变，`app/` 零改动），**不选 GPU + `whisper-medium`**。
-- **核心依据**：
-  1. **海光 DCU 交付约束**：DCU 无 CUDA（走 ROCm/DTK），`faster-whisper` 依赖的 `ctranslate2` 不支持 ROCm/DCU，无法在 DCU 上 GPU 加速；FunASR 原生支持 PyTorch（DCU 官方适配）与 ONNXRuntime（CPU int8 跨平台免编译）。
-  2. **本机 8GB 显存约束**：Ollama 加载 7B LLM 后已占 `5084 / 8151 MiB`，仅余 `2815 MiB`；`whisper-medium` GPU 峰值显存 1.5~2.8 GiB 贴近 OOM 边缘；FunASR Paraformer-zh 走 ONNXRuntime CPU int8 **显存占用 0 MiB**，不与 LLM 抢显存。
-  3. **中文识别精度与吞吐**：非自回归 Paraformer-zh 专为中文训练且自带简体/标点，CPU int8 预计 24.3s 音频耗时 **6.3s → 2.0~4.0s**，错字 **7 处（CER 8.5%）→ ≤ 1 处（CER ≤ 1.5%）**。
-  4. **Python 3.14.7 兼容预案**：实装前先做 `pip --dry-run` 验证 `funasr` / `funasr-onnx` 在 cp314 是否有预编译 wheel；若有缺失，直接基于已装的 `onnxruntime 1.32.0` 加载 ModelScope 导出的 Paraformer-zh ONNX 模型（或 `sherpa-onnx`），避免源码编译踩坑。
+- **停点原因**：按第二阶段任务书批次 2 步骤 0 要求核查全仓、全部 git 提交历史、`.claude/handoffs/`、`META_PROMPT.md` 与 `tts_1~3.wav` RIFF 头，**未找到生成 `tts_1.wav` / `tts_2.wav` / `tts_3.wav` 时使用的原始文本或生成脚本**（`tests/fixtures/notes_a.input.txt` 与音频实际词句存在多处差异，不可充当 TTS 原文）。
+- **已执行动作**：按规则不凭听写编造，已写入 `tests/fixtures/tts_1.ref.txt`、`tts_2.ref.txt`、`tts_3.ref.txt` 为 `[REF_MISSING]` 占位并停下等待用户提供原文（或确认用指定原文重新合成测试音频）。
+- **B1 选型已定**：FunASR（`paraformer-zh`）适配器路线（待参考文本确认后立即执行步骤 0 `eval_asr.py` + whisper 基线采样 → 步骤 1 FunASR 适配器与对比验收）。
 
 ## 9. 已知限制（照实记录，别美化）
 
@@ -105,5 +106,5 @@ Ollama 0.40.19 在 127.0.0.1:11434，模型 qwen2.5:7b-instruct 已就绪
 - `index.d.ts` 因 `ignoreMinAndMaxItems` 只把 maxItems 写进 JSDoc，前端不要当无长度约束
 - 难度标签 C9 的语义一致性机器判不了，只验数量分布
 - R8 / G4 / G10 是 warning，不构成机器保证
-- 分片生成会让云端调用成本 × 笔记条目数（实测 5 条笔记 10~18 次子调用），待 B4 批量优化
-- A6（`SegmentQueue` / `_logs` 线程锁）、A7（超时预算）、A9（校验错误日志隐私脱敏）尚未改动，待排期处理
+- 分片生成会让云端调用成本 × 笔记条目数（实测 5 条笔记 10~18 次子调用），待 B4 批量优化（cards 总预算同步并入 B4）
+- A9 / A6 / A7(实时部分) 已于 `32d0e75` / `98e9496` / `5762111` 闭环；剩余待排期：B1（等 `tts_*.ref.txt` 原文确认）→ 附件 A `prompts/04` → B3 首窗抢发 → A11 次窗 R5 定性 → B4 + A7 cards 总预算 → A8 补测 → B2 → B5 → B6
