@@ -34,10 +34,15 @@ def _key_reason(label: str, endpoint: Endpoint) -> str | None:
 class Service:
     def __init__(self, *, llm_client: OpenAIClient, asr_client: OpenAIClient,
                  source: AudioSource, collect: ASRCollector,
-                 push_callback: Callable[[dict], None] | None = None) -> None:
+                 push_callback: Callable[[dict], None] | None = None,
+                 enable_correction: bool = False,
+                 glossary: tuple[str, ...] | list[str] = ()) -> None:
         self._llm_client = llm_client
         self._collect = collect
-        self._scheduler = WindowScheduler(llm_client, collect.queue)
+        self._scheduler = WindowScheduler(
+            llm_client, collect.queue,
+            enable_correction=enable_correction, glossary=glossary,
+        )
         self._source = source
         self._warmup_state = "pending"
         self._warmup_warning: str | None = None
@@ -164,7 +169,7 @@ class Service:
 
     @staticmethod
     def _to_view(result: WindowResult) -> dict:
-        return {
+        view = {
             "window_start": result.window_start,
             "window_end": result.window_end,
             "seq_range": result.seq_range,
@@ -174,12 +179,18 @@ class Service:
                 for banner in result.banners
             ],
         }
+        if result.correction is not None:
+            view["display_segments"] = list(result.display_segments)
+            view["display_data"] = result.display_data
+        return view
 
 
 def build_service(settings: Settings, *, llm_client: OpenAIClient | None = None,
                   asr_client: OpenAIClient | None = None,
                   source: AudioSource | None = None,
-                  push_callback: Callable[[dict], None] | None = None) -> Service:
+                  push_callback: Callable[[dict], None] | None = None,
+                  enable_correction: bool = False,
+                  glossary: tuple[str, ...] | list[str] = ()) -> Service:
     """装配服务；缺 Key 不抛异常，healthz 会标记 degraded。"""
     client_llm, client_asr = build_clients(settings.llm, settings.asr)
     llm_client = llm_client or client_llm
@@ -192,6 +203,8 @@ def build_service(settings: Settings, *, llm_client: OpenAIClient | None = None,
         source=source,
         collect=collect,
         push_callback=push_callback,
+        enable_correction=enable_correction,
+        glossary=glossary,
     )
     service._reasons = [
         reason

@@ -57,10 +57,25 @@ class Segment:
     speaker: str
     text: str
     fingerprint: str
+    raw_text: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.raw_text:
+            object.__setattr__(self, "raw_text", self.text)
 
     def to_payload(self) -> dict:
-        """只输出调度层 recon_window 需要的四个字段。"""
+        """只输出调度层 recon_window 需要的四个字段，始终使用原始转写 raw_text 供 R4 校验。"""
         return {
+            "start_ts": self.start_ts,
+            "end_ts": self.end_ts,
+            "speaker": self.speaker,
+            "text": self.raw_text,
+        }
+
+    def to_slice(self, slice_id: str) -> dict:
+        """输出课后 RAG 与卡片使用的切片结构，仅含应用有锚补丁后的 text。"""
+        return {
+            "id": slice_id,
             "start_ts": self.start_ts,
             "end_ts": self.end_ts,
             "speaker": self.speaker,
@@ -114,6 +129,22 @@ class SegmentQueue:
     @staticmethod
     def payloads(segments: Iterable[Segment]) -> list[dict]:
         return [s.to_payload() for s in segments]
+
+    def apply_anchored_texts(self, updated: dict[int, str]) -> int:
+        """仅更新通过有锚纠错的片段 text，raw_text 保持原始转写不变。"""
+        if not updated:
+            return 0
+        count = 0
+        with self._lock:
+            new_items: deque[Segment] = deque()
+            for seg in self.items:
+                if seg.seq in updated and updated[seg.seq] != seg.text:
+                    new_items.append(replace(seg, text=updated[seg.seq]))
+                    count += 1
+                else:
+                    new_items.append(seg)
+            self.items = new_items
+        return count
 
 
 class ASRCollector:

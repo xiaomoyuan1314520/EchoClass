@@ -7,14 +7,18 @@ window_start/window_end 由选中段的 min(start_ts)/max(end_ts) 决定。
 """
 from __future__ import annotations
 
+import copy
 import threading
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Literal
+from typing import Iterable, Literal
 
 from . import pipeline
 from .asr import Segment, SegmentQueue
 from .client import OpenAIClient
+from .correction import (ClassifiedEdit, apply_edits_to_notes_display,
+                         apply_edits_to_segments, classify_edits)
 from .pipeline import PipelineResult
 
 WINDOW_SECONDS = 30.0
@@ -62,6 +66,10 @@ class WindowResult:
     banners: tuple[Banner, ...] = ()
     dropped_segments: tuple[Segment, ...] = ()
     logs: tuple[SchedulerLogEntry, ...] = ()
+    correction: PipelineResult | None = None
+    classified_edits: tuple[ClassifiedEdit, ...] = ()
+    display_segments: tuple[dict, ...] = ()
+    display_data: dict | None = None
 
     @property
     def data(self) -> dict | None:
@@ -80,9 +88,16 @@ class SchedulerStats:
 class WindowScheduler:
     """按 seq 水位线逐窗消费 SegmentQueue。"""
 
-    def __init__(self, client: OpenAIClient, queue: SegmentQueue) -> None:
+    def __init__(self, client: OpenAIClient, queue: SegmentQueue, *,
+                 enable_correction: bool = False,
+                 correction_client: OpenAIClient | None = None,
+                 glossary: Iterable[str] = ()) -> None:
         self._client = client
         self._queue = queue
+        self._enable_correction = enable_correction
+        self._correction_client = correction_client or client
+        self._glossary = tuple(str(term).strip() for term in glossary if str(term).strip())
+        self._prev_segments: tuple[Segment, ...] = ()
         self._watermark = 0
         self._last_emit_ts: float | None = None
         self._consecutive_failures = 0
@@ -128,10 +143,27 @@ class WindowScheduler:
         seq_range = (selected[0].seq, selected[-1].seq)
         window_start = min(seg.start_ts for seg in selected)
         window_end = max(seg.end_ts for seg in selected)
-        result = pipeline.recon_window(
-            self._client, window_start, window_end, self._queue.payloads(selected),
-            stop_event=stop_event,
-        )
+        context = self._prev_segments[-5:]
+        corr_result: PipelineResult | None = None
+        if self._enable_correction:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                recon_future = pool.submit(
+                    pipeline.recon_window,
+                    self._client, window_start, window_end, self._queue.payloads(selected),
+                    stop_event=stop_event,
+                )
+                corr_future = pool.submit(
+                    pipeline.correct_window,
+                    self._correction_client, selected,
+                    context=context, glossary=self._glossary, stop_event=stop_event,
+                )
+                result = recon_future.result()
+                corr_result = corr_future.result()
+        else:
+            result = pipeline.recon_window(
+                self._client, window_start, window_end, self._queue.payloads(selected),
+                stop_event=stop_event,
+            )
         self._last_emit_ts = now_ts
 
         after = before
@@ -139,6 +171,60 @@ class WindowScheduler:
         banners: list[Banner] = []
         logs: list[SchedulerLogEntry] = []
         dropped: tuple[Segment, ...] = ()
+        classified: tuple[ClassifiedEdit, ...] = ()
+        display_segments: tuple[dict, ...] = ()
+        display_data: dict | None = None
+
+        if corr_result is not None:
+            if corr_result.ok and corr_result.data is not None:
+                raw_edits = corr_result.data.get("edits") or []
+                classified = tuple(classify_edits(
+                    raw_edits,
+                    glossary=self._glossary,
+                    context_texts=[s.raw_text for s in context],
+                    segment_texts=[s.raw_text for s in selected],
+                ))
+                anchored_map = apply_edits_to_segments(selected, classified, mode="anchored_only")
+                if anchored_map:
+                    self._queue.apply_anchored_texts(anchored_map)
+                display_map = apply_edits_to_segments(selected, classified, mode="display")
+                display_segments = tuple(
+                    {
+                        "seq": s.seq,
+                        "start_ts": s.start_ts,
+                        "end_ts": s.end_ts,
+                        "speaker": s.speaker,
+                        "raw_text": s.raw_text,
+                        "text": display_map.get(s.seq, s.raw_text),
+                    }
+                    for s in selected
+                )
+                if result.ok and result.data is not None:
+                    display_data = apply_edits_to_notes_display(
+                        result.data, classified, raw_segments=selected,
+                    )
+            else:
+                # 纠错失败原文直通、只写脱敏 warning 日志，绝不出降级横幅。
+                corr_entry = SchedulerLogEntry(
+                    "warning", seq_range, window_start, window_end,
+                    corr_result.report.log_summary(), f"correction_{corr_result.reason}", corr_result.attempts,
+                )
+                logs.append(corr_entry)
+                with self._logs_lock:
+                    self._logs.append(corr_entry)
+                display_segments = tuple(
+                    {
+                        "seq": s.seq,
+                        "start_ts": s.start_ts,
+                        "end_ts": s.end_ts,
+                        "speaker": s.speaker,
+                        "raw_text": s.raw_text,
+                        "text": s.raw_text,
+                    }
+                    for s in selected
+                )
+                if result.ok and result.data is not None:
+                    display_data = copy.deepcopy(result.data)
 
         if result.ok:
             self._consecutive_failures = 0
@@ -146,6 +232,7 @@ class WindowScheduler:
             consumed = len(selected)
             self._counts["windows_ok"] += 1
             self._counts["segments_consumed"] += consumed
+            self._prev_segments = tuple((list(self._prev_segments) + list(selected))[-5:])
         else:
             self._consecutive_failures += 1
             self._counts["windows_failed"] += 1
@@ -190,6 +277,10 @@ class WindowScheduler:
             banners=tuple(banners),
             dropped_segments=dropped,
             logs=tuple(logs),
+            correction=corr_result,
+            classified_edits=classified,
+            display_segments=display_segments,
+            display_data=display_data,
         )
 
     @staticmethod

@@ -18,6 +18,7 @@ import test_card_normalization  # noqa: E402
 import test_cards_sharded  # noqa: E402
 import test_client_sdk  # noqa: E402
 import test_contracts  # noqa: E402
+import test_correction  # noqa: E402
 import test_deadlines  # noqa: E402
 import test_e2e_smoke  # noqa: E402
 import test_live_rules  # noqa: E402
@@ -34,6 +35,7 @@ import test_validator_regressions  # noqa: E402
 def main() -> int:
     failures = (test_contracts.main() + test_client_sdk.main()
                 + test_card_normalization.main() + test_cards_sharded.main()
+                + test_correction.main()
                 + test_live_rules.main() + test_retrieval.main()
                 + test_anki.main() + test_metrics.main() + test_privacy.main()
                 + test_deadlines.main()

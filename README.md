@@ -117,6 +117,7 @@ ECHOCLASS_PROFILE=dev python scripts/smoke_live.py --live
 - `app/retrieval.py` 的裁剪编排：`jieba` 负责分词，但提示词 1~5 步的时间窗、字数/条数预算与邻居回补是业务规则，无现成方案。
 - `validators.py` 的跨字段规则：evidence 子串命中、时间戳来源、id 序列、覆盖度一致性等 schema 表达不了，只能自研。
 - `app/scheduler.py` / `asr.py`：节拍、水位线、去重、积压淘汰是业务编排，没有现成替代。
+- `app/correction.py`：按 GLOSSARY / 上下文锚点分类、无锚建议后缀渲染与 notes evidence 展示映射属于产品特定旁路规则，无现成通用库。
 - viewmodel / TS 类型：已由 schema 生成，不自研；`contracts/index.d.ts` 是交付产物，改 schema 后重跑 `node scripts/gen_types.mjs`。
 
 ## 已知取舍

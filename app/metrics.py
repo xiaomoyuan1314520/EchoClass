@@ -32,6 +32,9 @@ TOTAL_FAMILIES = {
     "cards_sub_failed",
     "cards_dropped",
     "cards_difficulty_calibrated",
+    "correction",
+    "correction_edits",
+    "correction_warnings",
 }
 
 
@@ -95,6 +98,15 @@ class MetricsRecorder:
             "cards_difficulty_calibrated_total", "Card builds with calibrated difficulty labels",
             registry=self.registry,
         )
+        self.correction_total = Counter(
+            "correction_total", "Correction bypass runs by result", ["result"], registry=self.registry
+        )
+        self.correction_edits_total = Counter(
+            "correction_edits_total", "Correction edits by anchor type", ["anchor"], registry=self.registry
+        )
+        self.correction_warnings_total = Counter(
+            "correction_warnings_total", "Correction warnings by code", ["code"], registry=self.registry
+        )
 
     def _record_errors(self, errors) -> None:
         for message in errors or []:
@@ -112,6 +124,16 @@ class MetricsRecorder:
         bucket = "failed" if not pipeline_result.ok else ("1" if pipeline_result.attempts <= 1 else "2")
         self.window_attempts.labels(bucket=bucket).inc()
         self._record_errors(pipeline_result.report.log_summary())
+        if result.correction is not None:
+            self.record_correction(result.correction, result.classified_edits)
+
+    def record_correction(self, corr_result: "PipelineResult", classified_edits=()) -> None:
+        self.correction_total.labels(result=corr_result.reason).inc()
+        for edit in classified_edits or ():
+            self.correction_edits_total.labels(anchor=edit.anchor).inc()
+        for message in corr_result.report.warning_summary() or ():
+            self.correction_warnings_total.labels(code=_error_code(message)).inc()
+        self._record_errors(corr_result.report.log_summary())
 
     def record_retrieval(self, result: "RetrievalResult") -> None:
         if result.debug.get("bypass"):

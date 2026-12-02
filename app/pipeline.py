@@ -12,21 +12,24 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Iterable, Literal
 
 from . import validators
 from .client import ApiError, ChatOptions, DegradedMode, OpenAIClient
-from .payload import compose_cards_input, compose_rag_input, compose_window_input
+from .payload import (compose_cards_input, compose_correction_input,
+                      compose_rag_input, compose_window_input)
 from .prompts import load_prompt
 from .retrieval import select_slices
 
 RECON_BUDGET = 20.0
 RAG_BUDGET = 20.0
+CORRECTION_BUDGET = 10.0
 
 DEFAULT_OPTIONS = {
     "recon": ChatOptions(temperature=0.2, max_tokens=1200, timeout_sec=RECON_BUDGET),
     "rag": ChatOptions(temperature=0.1, max_tokens=900, timeout_sec=RAG_BUDGET),
     "cards": ChatOptions(temperature=0.3, max_tokens=2500, timeout_sec=120.0),
+    "correction": ChatOptions(temperature=0.0, max_tokens=600, timeout_sec=CORRECTION_BUDGET, json_mode=True),
 }
 
 
@@ -128,6 +131,20 @@ def recon_window(client: OpenAIClient, window_start: float, window_end: float,
     return _attempt(client, load_prompt("recon"), raw,
                     lambda data: validators.validate_notes(raw, data),
                     DEFAULT_OPTIONS["recon"], max_attempts,
+                    budget_sec=budget_sec, stop_event=stop_event)
+
+
+def correct_window(client: OpenAIClient, segments: Iterable[object], *,
+                   context: Iterable[object] = (),
+                   glossary: Iterable[str] = (),
+                   max_attempts: int = 2,
+                   budget_sec: float = CORRECTION_BUDGET,
+                   stop_event: threading.Event | None = None) -> PipelineResult:
+    """用途四：窗口 ASR 错字纠正旁路（temperature=0、max_tokens=600、10s 总预算）。"""
+    raw = compose_correction_input(segments, context=context, glossary=glossary)
+    return _attempt(client, load_prompt("correction"), raw,
+                    lambda data: validators.validate_correction(raw, data),
+                    DEFAULT_OPTIONS["correction"], max_attempts,
                     budget_sec=budget_sec, stop_event=stop_event)
 
 
