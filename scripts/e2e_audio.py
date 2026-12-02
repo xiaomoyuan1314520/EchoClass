@@ -74,15 +74,18 @@ def main() -> int:
 
     frame_size = int(16000 * FRAME_SECONDS)
     t0 = time.time()
-    for offset in range(0, len(audio), frame_size):
-        frame = audio[offset:offset + frame_size]
-        if frame.size == 0:
-            continue
-        clock[0] = offset / 16000
-        for chunk in source.push(frame.tobytes()):
+    try:
+        for offset in range(0, len(audio), frame_size):
+            frame = audio[offset:offset + frame_size]
+            if frame.size == 0:
+                continue
+            clock[0] = offset / 16000
+            for chunk in source.push(frame.tobytes()):
+                collector.ingest(chunk)
+        for chunk in source.flush():
             collector.ingest(chunk)
-    for chunk in source.flush():
-        collector.ingest(chunk)
+    finally:
+        source.close()
     asr_elapsed = time.time() - t0
 
     stats = collector.stats()

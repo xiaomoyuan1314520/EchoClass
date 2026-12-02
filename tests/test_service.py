@@ -88,6 +88,7 @@ class OneChunkSource:
         path.write_bytes(b"RIFF")
         self.chunk = AudioChunk("c0001", 0.0, 1.0, "", path)
         self.sent = False
+        self.closed = False
 
     def push(self, _frame: bytes) -> list[AudioChunk]:
         if self.sent:
@@ -96,18 +97,21 @@ class OneChunkSource:
         return [self.chunk]
 
     def close(self) -> None:
-        return None
+        self.closed = True
 
 
 def test_build_service_starts_and_stops_cleanly() -> None:
     service = build_service(make_settings(), llm_client=StubClient(), asr_client=StubClient())
+    tmp_dir = service._source._dir
     service.start()
-    time.sleep(0.1)
+    time.sleep(0.15)
     health = service.healthz()
     assert health["degraded"] is False
     assert all(health["threads"].values())
+    assert service.delivered == []
     service.stop(timeout=3)
     assert not any(thread.is_alive() for thread in service._threads)
+    assert not tmp_dir.exists()
 
 
 def test_missing_key_starts_in_degraded_mode() -> None:
@@ -123,9 +127,10 @@ def test_missing_key_starts_in_degraded_mode() -> None:
 def test_stop_keeps_inflight_window() -> None:
     with tempfile.TemporaryDirectory() as directory:
         client = BlockingClient()
+        source = OneChunkSource(directory)
         service = build_service(
             make_settings(), llm_client=client, asr_client=StubClient(),
-            source=OneChunkSource(directory),
+            source=source,
         )
         service.start()
         service.feed_pcm(b"pcm")
@@ -140,6 +145,7 @@ def test_stop_keeps_inflight_window() -> None:
         assert not stopper.is_alive()
         assert any(view["data"] is not None for view in service.delivered)
         assert not any(thread.is_alive() for thread in service._threads)
+        assert source.closed is True
 
 
 def test_warmup_recovers_after_one_timeout() -> None:

@@ -74,6 +74,7 @@ class Service:
         self._join(1, timeout)
         self._stop_push.set()
         self._join(2, timeout)
+        self._source.close()
 
     def feed_pcm(self, frame: bytes) -> None:
         if not frame:
@@ -128,7 +129,7 @@ class Service:
         while not self._stop_scheduler.is_set():
             now_ts = 0.0 if self._origin is None else time.monotonic() - self._origin
             result = self._scheduler.tick(now_ts)
-            if result is not None:
+            if result is not None and result.pipeline is not None:
                 self.metrics.record_window(result)
                 self._view_queue.put(self._to_view(result))
             if self._stop_scheduler.wait(0.05):
