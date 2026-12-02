@@ -122,7 +122,7 @@ class Service:
             except Exception as exc:  # noqa: BLE001
                 last_error = exc
         self._warmup_state = "failed"
-        self._warmup_warning = f"warmup failed: {type(last_error).__name__}: {last_error}"
+        self._warmup_warning = f"warmup failed: {type(last_error).__name__}"
 
     def _scheduler_loop(self) -> None:
         self._warmup()

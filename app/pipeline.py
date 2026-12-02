@@ -262,6 +262,13 @@ class _ShardOutcome:
     dropped: int = 0
     failed: bool = False
     errors: tuple[str, ...] = ()
+    error_summaries: tuple[str, ...] = ()
+
+
+def _exception_summary(exc: Exception) -> str:
+    if isinstance(exc, ApiError):
+        return f"ApiError(status={exc.status})"
+    return type(exc).__name__
 
 
 def _validate_shard(data: dict, entry: dict) -> tuple[list[dict], validators.Report]:
@@ -310,11 +317,13 @@ def _rescue_shard(data: dict, entry: dict, client: OpenAIClient, prompt: str,
     base = _single_content(entry, hint)
     content = base
     errors: tuple[str, ...] = ()
+    error_summaries: tuple[str, ...] = ()
     for attempt in range(calls_used, max_attempts + 1):
         cards, report = _validate_shard(data, entry)
         if report.ok:
             return _ShardOutcome(cards, calls_used)
         errors = tuple(report.errors)
+        error_summaries = report.log_summary()
         if attempt >= max_attempts:
             break
         content = (
@@ -325,12 +334,14 @@ def _rescue_shard(data: dict, entry: dict, client: OpenAIClient, prompt: str,
             data = client.chat_json(prompt, content, DEFAULT_OPTIONS["cards"])
         except Exception as exc:  # noqa: BLE001
             calls_used += 1
+            safe = _exception_summary(exc)
             return _ShardOutcome([], calls_used, failed=True,
-                                 errors=(f"{type(exc).__name__}: {exc}",))
+                                 errors=(safe,), error_summaries=(safe,))
         calls_used += 1
 
     kept, dropped = _fallback_cards(data, entry)
-    return _ShardOutcome(kept, calls_used, dropped, failed=not kept, errors=errors)
+    return _ShardOutcome(kept, calls_used, dropped, failed=not kept,
+                         errors=errors, error_summaries=error_summaries)
 
 
 def _call_shard(client: OpenAIClient, prompt: str, entry: dict,
@@ -338,8 +349,8 @@ def _call_shard(client: OpenAIClient, prompt: str, entry: dict,
     try:
         data = client.chat_json(prompt, _single_content(entry, hint), DEFAULT_OPTIONS["cards"])
     except Exception as exc:  # noqa: BLE001
-        return _ShardOutcome([], 1, failed=True,
-                             errors=(f"{type(exc).__name__}: {exc}",))
+        safe = _exception_summary(exc)
+        return _ShardOutcome([], 1, failed=True, errors=(safe,), error_summaries=(safe,))
     return _rescue_shard(data, entry, client, prompt, 1, max_attempts, hint)
 
 
@@ -417,8 +428,12 @@ def build_cards(client: OpenAIClient, notes: dict, max_attempts: int = 2) -> Pip
         dropped += _merge_cards(merged, cards)
         if outcome.failed:
             sub_failed += 1
-            detail = outcome.errors[0] if outcome.errors else "无可用卡"
-            report.warn("C0", f"单条目 {entry['id']} 生成失败，保留 {len(cards)} 张：{detail}")
+            detail = outcome.error_summaries[0] if outcome.error_summaries else "no_usable_card"
+            report.warn(
+                "C0",
+                f"单条目 {entry['id']} 生成失败，保留 {len(cards)} 张：{detail}",
+                f"shard_failed ref={entry['id']} kept={len(cards)} reason={detail}",
+            )
             if entry["category"] == "todos" and not cards:
                 merged.append(_todo_template_card(entry))
 
@@ -459,7 +474,12 @@ def build_cards(client: OpenAIClient, notes: dict, max_attempts: int = 2) -> Pip
             dropped += _merge_cards(merged, kept)
             counts[entry["id"]] += len(kept)
             if outcome.failed:
-                report.warn("C0", f"补齐 {entry['id']} 失败：{outcome.errors[:1]}")
+                detail = outcome.error_summaries[0] if outcome.error_summaries else "no_usable_card"
+                report.warn(
+                    "C0",
+                    f"补齐 {entry['id']} 失败：{detail}",
+                    f"top_up_failed ref={entry['id']} reason={detail}",
+                )
         top_up_rounds += 1
 
     final = {
@@ -482,6 +502,8 @@ def build_cards(client: OpenAIClient, notes: dict, max_attempts: int = 2) -> Pip
             final_report = validators.validate_cards(notes, normalized)
     for warning in report.warnings:
         final_report.warnings.append(warning)
+    for warning_summary in report.warning_summaries:
+        final_report.warning_summaries.append(warning_summary)
     if final_report.ok:
         return PipelineResult(ok=True, data=normalized, report=final_report,
                               attempts=sub_calls, reason="ok", was_normalized=was_normalized,

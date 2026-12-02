@@ -20,6 +20,7 @@ import test_contracts  # noqa: E402
 import test_e2e_smoke  # noqa: E402
 import test_live_rules  # noqa: E402
 import test_metrics  # noqa: E402
+import test_privacy  # noqa: E402
 import test_retrieval  # noqa: E402
 import test_scheduler  # noqa: E402
 import test_schemas  # noqa: E402
@@ -32,7 +33,7 @@ def main() -> int:
     failures = (test_contracts.main() + test_client_sdk.main()
                 + test_card_normalization.main() + test_cards_sharded.main()
                 + test_live_rules.main() + test_retrieval.main()
-                + test_anki.main() + test_metrics.main()
+                + test_anki.main() + test_metrics.main() + test_privacy.main()
                 + test_service.main() + test_schemas.main()
                 + test_validator_regressions.main() + test_types.main()
                 + test_asr.main() + test_scheduler.main()

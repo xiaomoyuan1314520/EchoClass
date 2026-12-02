@@ -62,16 +62,36 @@ PROPERTY_CODES = {
 class Report:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    error_summaries: list[str] = field(default_factory=list)
+    warning_summaries: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
         return not self.errors
 
-    def error(self, code: str, message: str) -> None:
+    def error(self, code: str, message: str, summary: str | None = None) -> None:
         self.errors.append(f"[{code}] {message}")
+        safe = summary if summary is not None else "rule_violation"
+        self.error_summaries.append(f"[{code}] {safe}")
 
-    def warn(self, code: str, message: str) -> None:
+    def warn(self, code: str, message: str, summary: str | None = None) -> None:
         self.warnings.append(f"[{code}] {message}")
+        safe = summary if summary is not None else "rule_warning"
+        self.warning_summaries.append(f"[{code}] {safe}")
+
+    def log_summary(self) -> tuple[str, ...]:
+        """脱敏后的错误摘要，仅含规则码、路径、下标与长度，供日志/对外出口使用。"""
+        return tuple(self.error_summaries)
+
+    def warning_summary(self) -> tuple[str, ...]:
+        """脱敏后的告警摘要，供日志/对外出口使用。"""
+        return tuple(self.warning_summaries)
+
+    def summary_text(self) -> str:
+        lines = [f"errors={len(self.error_summaries)} warnings={len(self.warning_summaries)}"]
+        lines += [f"  E {e}" for e in self.error_summaries]
+        lines += [f"  W {w}" for w in self.warning_summaries]
+        return "\n".join(lines)
 
     def text(self) -> str:
         lines = [f"errors={len(self.errors)} warnings={len(self.warnings)}"]
@@ -143,7 +163,8 @@ def _check_schema(purpose: str, obj: Any, rep: Report) -> None:
     for error in validator.iter_errors(obj):
         path = tuple(str(part) for part in error.absolute_path)
         where = ".".join(path) or "<root>"
-        rep.error(_schema_error_code(purpose, error, path), f"{where}: {error.message}")
+        summary = f"{error.json_path} validator={error.validator}"
+        rep.error(_schema_error_code(purpose, error, path), f"{where}: {error.message}", summary)
 
 
 # ---------------------------------------------------------------- 用途一
@@ -169,9 +190,13 @@ def validate_notes(raw_input: str, obj: Any) -> Report:
 
     parsed = parse_window(raw_input)
     if parsed is None:
-        rep.warn("R1", "输入缺少 WINDOW 行，窗口边界无法核验")
+        rep.warn("R1", "输入缺少 WINDOW 行，窗口边界无法核验", "window_header_missing")
     elif not _near(w_start, parsed[0]) or not _near(w_end, parsed[1]):
-        rep.error("R1", f"窗口边界与 WINDOW 行不一致: 输出 {w_start}-{w_end} vs 输入 {parsed[0]}-{parsed[1]}")
+        rep.error(
+            "R1",
+            f"窗口边界与 WINDOW 行不一致: 输出 {w_start}-{w_end} vs 输入 {parsed[0]}-{parsed[1]}",
+            f"window_bounds_mismatch out={w_start}-{w_end} in={parsed[0]}-{parsed[1]}",
+        )
 
     segments = parse_segments(raw_input)
     pairs = {(round(a, 1), round(b, 1)) for a, b, _ in segments}
@@ -195,19 +220,22 @@ def validate_notes(raw_input: str, obj: Any) -> Report:
             item_id = str(item.get("id", ""))
             expected_id = f"{prefix}_{index:02d}"
             if item_id != expected_id:
-                rep.error("R5", f"{where}.id 应为 {expected_id}，实际 {item_id!r}")
+                rep.error("R5", f"{where}.id 应为 {expected_id}，实际 {item_id!r}",
+                          f"{where}.id expected={expected_id}")
             if item_id in seen_ids:
-                rep.error("R5", f"{where}.id 重复: {item_id}")
+                rep.error("R5", f"{where}.id 重复: {item_id}", f"{where}.id duplicate")
             seen_ids.add(item_id)
 
             text = str(item.get("text") or item.get("statement") or "")
             evidence = norm(str(item.get("evidence", "")))
             if evidence and evidence not in haystack:
-                rep.error("R4", f"{where}.evidence 不是输入原文的连续子串: {evidence[:20]!r}")
+                rep.error("R4", f"{where}.evidence 不是输入原文的连续子串: {evidence[:20]!r}",
+                          f"{where}.evidence not_substring len={len(evidence)}")
             if evidence:
                 bucket = seen_evidence_by_category.setdefault(category, {})
                 if evidence in bucket:
-                    rep.error("R5", f"{where}.evidence 与 {bucket[evidence]} 重复（同类）")
+                    rep.error("R5", f"{where}.evidence 与 {bucket[evidence]} 重复（同类）",
+                              f"{where}.evidence duplicate_in_category ref={bucket[evidence]}")
                 else:
                     bucket[evidence] = where
 
@@ -223,6 +251,7 @@ def validate_notes(raw_input: str, obj: Any) -> Report:
                         rep.error(
                             "R5",
                             f"{where}.text 与 {prev_where}.text 跨类别改写重合率 {ratio:.0%}",
+                            f"{where}.text cross_category_overlap ref={prev_where} ratio={ratio:.0%}",
                         )
                 cross_evidence.setdefault(evidence, []).append((category, where, text))
 
@@ -230,24 +259,30 @@ def validate_notes(raw_input: str, obj: Any) -> Report:
             if not isinstance(start, (int, float)) or not isinstance(end, (int, float)):
                 continue
             if not _near(w_start, start) and (round(start, 1), round(end, 1)) not in pairs:
-                rep.error("R2", f"{where} 时间戳 {start}-{end} 不来自任何输入片段")
+                rep.error("R2", f"{where} 时间戳 {start}-{end} 不来自任何输入片段",
+                          f"{where} ts_not_from_segments")
             if not (w_start - 1e-6 <= start < end <= w_end + 1e-6):
-                rep.error("R3", f"{where} 不满足 window_start ≤ start < end ≤ window_end")
+                rep.error("R3", f"{where} 不满足 window_start ≤ start < end ≤ window_end",
+                          f"{where} ts_out_of_window")
 
             digits_text = set(re.findall(r"\d+", text))
             digits_ev = set(re.findall(r"\d+", str(item.get("evidence", ""))))
             if digits_text - digits_ev:
-                rep.warn("R8", f"{where} text 中的数字未出现在 evidence 里: {sorted(digits_text - digits_ev)}")
+                extra_digits = sorted(digits_text - digits_ev)
+                rep.warn("R8", f"{where} text 中的数字未出现在 evidence 里: {extra_digits}",
+                         f"{where} extra_digits count={len(extra_digits)}")
 
     if total > 12:
-        rep.error("R6", f"条目总数 {total} 超过上限 12")
+        rep.error("R6", f"条目总数 {total} 超过上限 12", f"total_items_exceeded count={total}")
 
     if obj.get("coverage") == "empty" and total > 0:
-        rep.error("R9", "coverage=empty 但存在条目")
+        rep.error("R9", "coverage=empty 但存在条目", f"coverage_empty_nonempty count={total}")
     if total == 0 and obj.get("coverage") in {"full", "partial"}:
-        rep.error("R9", f"无任何条目却标注 coverage={obj.get('coverage')!r}")
+        rep.error("R9", f"无任何条目却标注 coverage={obj.get('coverage')!r}",
+                  "coverage_nonempty_zero_items")
     if segments and total and obj.get("coverage") == "full":
-        rep.warn("R9", "coverage=full 需确认没有丢弃任何片段（机器无法核验）")
+        rep.warn("R9", "coverage=full 需确认没有丢弃任何片段（机器无法核验）",
+                 "coverage_full_unverifiable")
     return rep
 
 
@@ -259,7 +294,7 @@ def validate_rag(slices_text: str, obj: Any, raw_output: str | None = None) -> R
     rep = Report()
     _check_schema("rag", obj, rep)
     if raw_output is not None and not is_pure_json(raw_output):
-        rep.error("G12", "输出不是纯 JSON（含围栏或前后文字）")
+        rep.error("G12", "输出不是纯 JSON（含围栏或前后文字）", "not_pure_json")
     if not isinstance(obj, dict):
         return rep
 
@@ -267,7 +302,7 @@ def validate_rag(slices_text: str, obj: Any, raw_output: str | None = None) -> R
     answer = str(obj.get("answer") or "")
     slices = parse_slices(slices_text)
     if not slices:
-        rep.warn("G1", "未能从 SLICES 段解析出切片，报价无法核验")
+        rep.warn("G1", "未能从 SLICES 段解析出切片，报价无法核验", "slices_missing")
 
     citations = obj.get("citations")
     if not isinstance(citations, list):
@@ -280,50 +315,61 @@ def validate_rag(slices_text: str, obj: Any, raw_output: str | None = None) -> R
             continue
         sid = str(cite.get("slice_id", ""))
         if sid not in slices:
-            rep.error("G1", f"{where}.slice_id {sid!r} 在 SLICES 中不存在")
+            rep.error("G1", f"{where}.slice_id {sid!r} 在 SLICES 中不存在",
+                      f"{where}.slice_id not_found")
             continue
         src = slices[sid]
         if not (_near(cite.get("start_ts", -1), src["start"]) and _near(cite.get("end_ts", -1), src["end"])):
-            rep.error("G2", f"{where} 时间戳与切片 {sid} 不一致")
+            rep.error("G2", f"{where} 时间戳与切片 {sid} 不一致",
+                      f"{where} ts_mismatch slice={sid}")
         expected_label = f"{hhmmss(src['start'])}~{hhmmss(src['end'])}"
         if str(cite.get("time_label", "")) != expected_label:
-            rep.error("G3", f"{where}.time_label 应为 {expected_label}，实际 {cite.get('time_label')!r}")
+            rep.error("G3", f"{where}.time_label 应为 {expected_label}，实际 {cite.get('time_label')!r}",
+                      f"{where}.time_label mismatch expected={expected_label}")
         quote = norm(str(cite.get("quote", "")))
         if quote and quote not in norm(src["text"]):
-            rep.error("G1", f"{where}.quote 不是切片 {sid} 的连续子串: {quote[:20]!r}")
+            rep.error("G1", f"{where}.quote 不是切片 {sid} 的连续子串: {quote[:20]!r}",
+                      f"{where}.quote not_substring slice={sid} len={len(quote)}")
         if cite.get("relation") == "direct":
             directs.append(index)
         elif cite.get("relation") != "supporting":
-            rep.error("G8", f"{where}.relation 取值非法: {cite.get('relation')!r}")
+            rep.error("G8", f"{where}.relation 取值非法: {cite.get('relation')!r}",
+                      f"{where}.relation invalid")
 
     # G5 / G6 / G7 三态自洽
     if status == "answered":
         if not directs:
-            rep.error("G5", "answered 至少需要 1 条 relation=direct 的引用")
+            rep.error("G5", "answered 至少需要 1 条 relation=direct 的引用",
+                      "answered_missing_direct")
         if PARTIAL_TAIL in answer:
-            rep.error("G5", "answered 不应出现「其余部分这节课没讲到。」")
+            rep.error("G5", "answered 不应出现「其余部分这节课没讲到。」",
+                      "answered_contains_partial_tail")
         if obj.get("missing") is not None:
-            rep.warn("G6", "answered 时 missing 建议为 null")
+            rep.warn("G6", "answered 时 missing 建议为 null", "answered_non_null_missing")
     elif status == "partial":
         if not citations:
-            rep.error("G6", "partial 至少需要 1 条引用")
+            rep.error("G6", "partial 至少需要 1 条引用", "partial_missing_citations")
         if not answer.rstrip().endswith(PARTIAL_TAIL):
-            rep.error("G6", f"partial 的 answer 必须以「{PARTIAL_TAIL}」收尾")
+            rep.error("G6", f"partial 的 answer 必须以「{PARTIAL_TAIL}」收尾",
+                      "partial_missing_tail")
         if obj.get("missing") in (None, ""):
-            rep.error("G6", "partial 必须给出 missing")
+            rep.error("G6", "partial 必须给出 missing", "partial_missing_field")
     elif status == "not_covered":
         if citations:
-            rep.error("G7", "not_covered 的 citations 必须为 []")
+            rep.error("G7", "not_covered 的 citations 必须为 []",
+                      f"not_covered_non_empty_citations count={len(citations)}")
         if not answer.strip().startswith(NOT_COVERED_HEAD):
-            rep.error("G7", f"not_covered 的 answer 必须以「{NOT_COVERED_HEAD}」开头")
+            rep.error("G7", f"not_covered 的 answer 必须以「{NOT_COVERED_HEAD}」开头",
+                      "not_covered_missing_head")
         if obj.get("missing") in (None, ""):
-            rep.error("G7", "not_covered 必须给出 missing")
+            rep.error("G7", "not_covered 必须给出 missing", "not_covered_missing_field")
 
     if directs:
         if len(directs) != 1:
-            rep.error("G8", f"必须有且仅有 1 条 direct，实际 {len(directs)}")
+            rep.error("G8", f"必须有且仅有 1 条 direct，实际 {len(directs)}",
+                      f"direct_count_invalid count={len(directs)}")
         if directs[0] != 0:
-            rep.error("G8", "direct 引用必须排在 citations 首位")
+            rep.error("G8", "direct 引用必须排在 citations 首位", "direct_not_first")
 
     # G9：不得整段复制切片原文
     answer_norm = norm(answer)
@@ -331,12 +377,14 @@ def validate_rag(slices_text: str, obj: Any, raw_output: str | None = None) -> R
         body = norm(src["text"])
         for i in range(0, max(len(body) - 25 + 1, 0)):
             if body[i:i + 25] in answer_norm:
-                rep.error("G9", f"answer 中出现 ≥25 字的切片 {sid} 原文片段")
+                rep.error("G9", f"answer 中出现 ≥25 字的切片 {sid} 原文片段",
+                          f"answer_copies_slice slice={sid} min_len=25")
                 break
 
     for word in WEAK_WORDS:
         if word in answer:
-            rep.warn("G4", f"answer 出现无依据风险词「{word}」，需人工确认是否有 citation 支撑")
+            rep.warn("G4", f"answer 出现无依据风险词「{word}」，需人工确认是否有 citation 支撑",
+                     "answer_contains_weak_word")
     return rep
 
 
@@ -367,7 +415,7 @@ def validate_cards(notes: dict, obj: Any, raw_output: str | None = None) -> Repo
     rep = Report()
     _check_schema("cards", obj, rep)
     if raw_output is not None and not is_pure_json(raw_output):
-        rep.error("C12", "输出不是纯 JSON（含围栏或前后文字）")
+        rep.error("C12", "输出不是纯 JSON（含围栏或前后文字）", "not_pure_json")
     if not isinstance(obj, dict):
         return rep
 
@@ -376,7 +424,8 @@ def validate_cards(notes: dict, obj: Any, raw_output: str | None = None) -> Repo
     if not isinstance(cards, list):
         cards = []
     if obj.get("card_count") != len(cards):
-        rep.error("C1", f"card_count={obj.get('card_count')} 与 cards 长度 {len(cards)} 不一致")
+        rep.error("C1", f"card_count={obj.get('card_count')} 与 cards 长度 {len(cards)} 不一致",
+                  f"card_count_mismatch actual={len(cards)}")
 
     seen_ids: set[str] = set()
     per_ref: dict[str, int] = {}
@@ -392,14 +441,16 @@ def validate_cards(notes: dict, obj: Any, raw_output: str | None = None) -> Repo
 
         expected_id = f"c{index:02d}"
         if card.get("id") != expected_id:
-            rep.error("C1", f"{where}.id 应为 {expected_id}，实际 {card.get('id')!r}")
+            rep.error("C1", f"{where}.id 应为 {expected_id}，实际 {card.get('id')!r}",
+                      f"{where}.id expected={expected_id}")
         if card.get("id") in seen_ids:
-            rep.error("C1", f"{where}.id 重复: {card.get('id')}")
+            rep.error("C1", f"{where}.id 重复: {card.get('id')}", f"{where}.id duplicate")
         seen_ids.add(card.get("id"))
 
         note_ref = str(card.get("note_ref", ""))
         if note_ref not in refs:
-            rep.error("C2", f"{where}.note_ref {note_ref!r} 不在输入笔记中")
+            rep.error("C2", f"{where}.note_ref {note_ref!r} 不在输入笔记中",
+                      f"{where}.note_ref not_found")
             continue
         ref = refs[note_ref]
         used_refs.add(note_ref)
@@ -407,39 +458,43 @@ def validate_cards(notes: dict, obj: Any, raw_output: str | None = None) -> Repo
 
         evidence = norm(str(card.get("evidence", "")))
         if evidence and evidence not in norm(ref["text"]):
-            rep.error("C2", f"{where}.evidence 不是 {note_ref} 原文子串: {evidence[:20]!r}")
+            rep.error("C2", f"{where}.evidence 不是 {note_ref} 原文子串: {evidence[:20]!r}",
+                      f"{where}.evidence not_substring ref={note_ref} len={len(evidence)}")
         if ref["start"] is not None and not (
             _near(card.get("start_ts", -1), ref["start"]) and _near(card.get("end_ts", -1), ref["end"])
         ):
-            rep.error("C3", f"{where} 时间戳与 {note_ref} 不一致")
+            rep.error("C3", f"{where} 时间戳与 {note_ref} 不一致",
+                      f"{where} ts_mismatch ref={note_ref}")
 
         front, back = str(card.get("front", "")), str(card.get("back", ""))
         if not front.rstrip().endswith(("？", "?")):
-            rep.error("C6", f"{where}.front 必须以问号结尾")
+            rep.error("C6", f"{where}.front 必须以问号结尾", f"{where}.front missing_question_mark")
 
         leaked = grams(back) & set(cjk_only(front)[i:i + 4] for i in range(max(len(cjk_only(front)) - 3, 0)))
         if leaked:
-            rep.error("C5", f"{where} front 泄题，与 back 共享汉字短语: {sorted(leaked)[:3]}")
+            rep.error("C5", f"{where} front 泄题，与 back 共享汉字短语: {sorted(leaked)[:3]}",
+                      f"{where} front_leaks_back shared_grams={len(leaked)}")
         front_chars, back_chars = set(cjk_only(front)), set(cjk_only(back))
         if front_chars:
             ratio = len(front_chars & back_chars) / len(front_chars)
             if ratio > 0.6:
-                rep.warn("C5", f"{where} front/back 汉字重合率 {ratio:.0%} 偏高")
+                rep.warn("C5", f"{where} front/back 汉字重合率 {ratio:.0%} 偏高",
+                         f"{where} front_back_overlap ratio={ratio:.0%}")
 
         if "{{c" in front or "::}}" in front or "____" in front:
-            rep.error("C6", f"{where}.front 含挖空/填空语法")
+            rep.error("C6", f"{where}.front 含挖空/填空语法", f"{where}.front cloze_syntax")
         if re.search(r"[AB][\.、]", front):
-            rep.error("C6", f"{where}.front 含选择题选项")
+            rep.error("C6", f"{where}.front 含选择题选项", f"{where}.front choice_options")
         if any(word in front for word in YES_NO):
-            rep.error("C6", f"{where}.front 是是非问句")
+            rep.error("C6", f"{where}.front 是是非问句", f"{where}.front yes_no_question")
         if front.rstrip().endswith("吗？") and not any(w in front for w in WH_WORDS):
-            rep.error("C6", f"{where}.front 是无疑问词的「吗？」句")
+            rep.error("C6", f"{where}.front 是无疑问词的「吗？」句", f"{where}.front ma_question")
         if front.count("？") > 1:
-            rep.error("C6", f"{where}.front 一卡多问")
+            rep.error("C6", f"{where}.front 一卡多问", f"{where}.front multiple_questions")
 
         for phrase in SELF_REF:
             if phrase in front or phrase in back:
-                rep.error("C11", f"{where} 含自指表达「{phrase}」")
+                rep.error("C11", f"{where} 含自指表达「{phrase}」", f"{where} self_reference")
 
         card_type = card.get("type")
         if card_type in TYPE_PRIORITY:
@@ -455,7 +510,8 @@ def validate_cards(notes: dict, obj: Any, raw_output: str | None = None) -> Repo
 
     for note_ref, count in per_ref.items():
         if count > 3:
-            rep.error("C7", f"{note_ref} 生成了 {count} 张卡，超过上限 3")
+            rep.error("C7", f"{note_ref} 生成了 {count} 张卡，超过上限 3",
+                      f"note_ref_limit_exceeded ref={note_ref} count={count}")
 
     # C7：跨卡 back 重复度
     backs = [(c.get("id"), str(c.get("back", ""))) for c in cards if isinstance(c, dict)]
@@ -463,11 +519,12 @@ def validate_cards(notes: dict, obj: Any, raw_output: str | None = None) -> Repo
         for j in range(i + 1, len(backs)):
             shared = grams(backs[i][1]) & grams(backs[j][1])
             if len(shared) > 2:
-                rep.error("C7", f"{backs[i][0]} 与 {backs[j][0]} 的 back 重复（共享 {len(shared)} 个汉字短语）")
+                rep.error("C7", f"{backs[i][0]} 与 {backs[j][0]} 的 back 重复（共享 {len(shared)} 个汉字短语）",
+                          f"duplicate_back pair={i + 1},{j + 1} shared_grams={len(shared)}")
 
     # C10 排序
     if keyed != sorted(keyed):
-        rep.error("C10", "cards 未按 start_ts 升序（同时间按 type 优先级）排列")
+        rep.error("C10", "cards 未按 start_ts 升序（同时间按 type 优先级）排列", "cards_not_sorted")
 
     # C8 覆盖度
     coverage = obj.get("coverage")
@@ -476,28 +533,33 @@ def validate_cards(notes: dict, obj: Any, raw_output: str | None = None) -> Repo
     covered = set(coverage.get("covered_refs") or [])
     uncovered = set(coverage.get("uncovered_refs") or [])
     if covered != used_refs:
-        rep.error("C8", f"covered_refs 与实际引用不一致: 声明 {sorted(covered)} vs 实际 {sorted(used_refs)}")
+        rep.error("C8", f"covered_refs 与实际引用不一致: 声明 {sorted(covered)} vs 实际 {sorted(used_refs)}",
+                  f"covered_refs_mismatch declared={len(covered)} actual={len(used_refs)}")
     expected_uncovered = set(refs) - used_refs
     if uncovered != expected_uncovered:
-        rep.error("C8", f"uncovered_refs 应为 {sorted(expected_uncovered)}，实际 {sorted(uncovered)}")
+        rep.error("C8", f"uncovered_refs 应为 {sorted(expected_uncovered)}，实际 {sorted(uncovered)}",
+                  f"uncovered_refs_mismatch expected={len(expected_uncovered)} actual={len(uncovered)}")
     sufficient = bool(coverage.get("sufficient"))
     if sufficient != (len(cards) >= 10):
-        rep.error("C8", f"sufficient 应为 {len(cards) >= 10}（卡片数 {len(cards)}）")
+        rep.error("C8", f"sufficient 应为 {len(cards) >= 10}（卡片数 {len(cards)}）",
+                  f"sufficient_mismatch count={len(cards)}")
     if not sufficient and coverage.get("shortfall_reason") in (None, ""):
-        rep.error("C8", "sufficient=false 必须给 shortfall_reason")
+        rep.error("C8", "sufficient=false 必须给 shortfall_reason", "shortfall_reason_missing")
 
     # C9 分布（仅在 ≥10 张时强制）
     if len(cards) >= 10:
         if set(difficulties) != DIFFICULTIES:
-            rep.error("C9", f"≥10 张卡时三档难度必须齐全，实际 {sorted(set(difficulties))}")
+            rep.error("C9", f"≥10 张卡时三档难度必须齐全，实际 {sorted(set(difficulties))}",
+                      f"difficulty_tiers_incomplete tiers={len(set(difficulties))}")
         if difficulties.count("hard") < 1:
-            rep.error("C9", "≥10 张卡时 hard 至少 1 张")
+            rep.error("C9", "≥10 张卡时 hard 至少 1 张", "difficulty_hard_missing")
         if difficulties.count("easy") < 2:
-            rep.error("C9", "≥10 张卡时 easy 至少 2 张")
+            rep.error("C9", "≥10 张卡时 easy 至少 2 张",
+                      f"difficulty_easy_shortfall count={difficulties.count('easy')}")
 
     # 类别覆盖
     if any(r["category"] == "definitions" for r in refs.values()) and "definition" not in types_present:
-        rep.error("C9", "笔记含 definitions，但没有 definition 类型卡")
+        rep.error("C9", "笔记含 definitions，但没有 definition 类型卡", "missing_definition_card")
     if any(r["category"] == "todos" for r in refs.values()) and "assignment" not in types_present:
-        rep.error("C9", "笔记含 todos，但没有 assignment 类型卡")
+        rep.error("C9", "笔记含 todos，但没有 assignment 类型卡", "missing_assignment_card")
     return rep

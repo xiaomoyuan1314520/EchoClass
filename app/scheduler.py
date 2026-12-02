@@ -148,7 +148,7 @@ class WindowScheduler:
             banners.append(Banner(level, result.message or "", seq_range))
             entry = SchedulerLogEntry(
                 "error", seq_range, window_start, window_end,
-                tuple(result.errors), result.message or "", result.attempts,
+                result.report.log_summary(), result.message or "", result.attempts,
             )
             logs.append(entry)
             self._logs.append(entry)

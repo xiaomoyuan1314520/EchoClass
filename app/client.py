@@ -46,12 +46,21 @@ _FENCE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.S)
 
 
 def extract_json(text: str) -> dict:
-    """把模型输出收敛成 dict：剥围栏、取首尾花括号、解析。"""
-    cleaned = _FENCE.sub("", text).strip()
+    """把模型输出收敛成 dict：剥围栏、取首尾花括号、解析。
+
+    异常信息仅暴露文本长度与出错位置，不携带模型输出原文。
+    """
+    raw = text or ""
+    cleaned = _FENCE.sub("", raw).strip()
     start, end = cleaned.find("{"), cleaned.rfind("}")
     if start == -1 or end <= start:
-        raise ValueError(f"输出中找不到 JSON 对象: {text[:120]!r}")
-    return json.loads(cleaned[start:end + 1])
+        raise ValueError(f"输出中找不到 JSON 对象 (len={len(raw)}, start={start}, end={end})")
+    try:
+        return json.loads(cleaned[start:end + 1])
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"JSON 解析失败 (len={len(raw)}, pos={exc.pos}, line={exc.lineno}, col={exc.colno})"
+        ) from None
 
 
 @dataclass
@@ -133,7 +142,7 @@ class OpenAIClient:
         try:
             return response.choices[0].message.content or ""
         except (AttributeError, KeyError, IndexError, TypeError) as exc:
-            raise ApiError(0, f"响应结构异常: {str(response)[:400]}") from exc
+            raise ApiError(0, f"响应结构异常 (type={type(response).__name__})") from exc
 
     def chat_json(self, system_prompt: str, user_content: str,
                   opts: ChatOptions | None = None) -> dict:
@@ -175,7 +184,7 @@ class OpenAIClient:
         try:
             return str(response.text or "")
         except AttributeError as exc:
-            raise ApiError(0, f"响应结构异常: {str(response)[:400]}") from exc
+            raise ApiError(0, f"响应结构异常 (type={type(response).__name__})") from exc
 
 
 def build_clients(endpoint_llm: Endpoint, endpoint_asr: Endpoint,

@@ -225,7 +225,8 @@ def test_failure_creates_banner_and_error_log() -> None:
     assert not result.pipeline.ok
     assert result.banners[0].level == "error"
     assert result.banners[0].message == result.pipeline.message
-    assert result.logs[0].errors == tuple(result.pipeline.errors)
+    assert result.logs[0].errors == result.pipeline.report.log_summary()
+    assert len(result.logs[0].errors) == len(result.pipeline.errors)
     assert result.logs[0].errors
     assert scheduler.logs() == result.logs
 

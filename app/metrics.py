@@ -110,7 +110,7 @@ class MetricsRecorder:
             self.forced_advances_total.inc()
         bucket = "failed" if not pipeline_result.ok else ("1" if pipeline_result.attempts <= 1 else "2")
         self.window_attempts.labels(bucket=bucket).inc()
-        self._record_errors(pipeline_result.errors)
+        self._record_errors(pipeline_result.report.log_summary())
 
     def record_retrieval(self, result: "RetrievalResult") -> None:
         if result.debug.get("bypass"):
@@ -130,7 +130,7 @@ class MetricsRecorder:
         self.cards_sub_failed_total.inc(result.sub_failed)
         self.cards_dropped_total.inc(result.dropped_cards)
         self.cards_difficulty_calibrated_total.inc(int(result.difficulty_calibrated))
-        self._record_errors(result.errors)
+        self._record_errors(result.report.log_summary())
 
     def render(self) -> str:
         return generate_latest(self.registry).decode("utf-8")
