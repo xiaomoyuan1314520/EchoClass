@@ -163,6 +163,9 @@ def test_service_stop_blocks_retries_and_finishes_within_budget() -> None:
         service = build_service(
             settings, llm_client=fake_llm, asr_client=fake_llm,
             source=_OneChunkSource(directory),
+            first_window_min_segments=1,
+            first_window_min_seconds=0.0,
+            first_window_max_wait=0.0,
         )
         service.start()
         service.feed_pcm(b"pcm")

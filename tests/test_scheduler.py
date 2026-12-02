@@ -17,9 +17,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from app import payload, validators  # noqa: E402
 from app.asr import Segment, SegmentQueue  # noqa: E402
 from app.client import ApiError, DegradedMode  # noqa: E402
-from app.scheduler import (FORCE_ADVANCE_AFTER_FAILURES, FORCE_ADVANCE_CHAR_FACTOR,  # noqa: E402
-                           HOP_SECONDS, MAX_LOG_ENTRIES, WINDOW_CHAR_BUDGET,
-                           WINDOW_SECONDS, SchedulerStats, WindowScheduler)
+from app.scheduler import (DEFAULT_FIRST_WINDOW_MAX_WAIT,  # noqa: E402
+                           DEFAULT_FIRST_WINDOW_MIN_SECONDS,
+                           DEFAULT_FIRST_WINDOW_MIN_SEGMENTS,
+                           FORCE_ADVANCE_AFTER_FAILURES,
+                           FORCE_ADVANCE_CHAR_FACTOR, HOP_SECONDS,
+                           MAX_LOG_ENTRIES, WINDOW_CHAR_BUDGET, WINDOW_SECONDS,
+                           SchedulerStats, WindowScheduler)
 
 FIX = Path(__file__).resolve().parent / "fixtures"
 CONSTANTS = (
@@ -409,6 +413,55 @@ def test_scheduler_logs_concurrent_reads() -> None:
 
     assert not errors, f"日志并发读取异常: {errors}"
     assert len(scheduler.logs()) == MAX_LOG_ENTRIES
+
+
+def test_first_window_gate_prevents_fragment_burst() -> None:
+    queue = SegmentQueue()
+    client = RecordingClient()
+    scheduler = WindowScheduler(
+        client, queue,
+        first_window_min_segments=DEFAULT_FIRST_WINDOW_MIN_SEGMENTS,
+        first_window_min_seconds=DEFAULT_FIRST_WINDOW_MIN_SECONDS,
+        first_window_max_wait=DEFAULT_FIRST_WINDOW_MAX_WAIT,
+    )
+    # 单条 2s 短段到达：未达门槛，不应抢发，也不占用首拍
+    queue.append(seg(1, 0.0, 2.0, "单条短段"))
+    held = scheduler.tick(2.0)
+    assert held is not None and held.pipeline is None
+    assert client.calls == []
+
+    # 3s 后第 2 段到达：立即合批触发首窗 (1, 2)
+    queue.append(seg(2, 2.0, 5.0, "第二条短段"))
+    fired = scheduler.tick(5.0)
+    assert fired is not None and fired.pipeline is not None and fired.pipeline.ok
+    assert fired.seq_range == (1, 2)
+    assert len(client.calls) == 1
+
+    # 超时兜底：仅有 1 条短段且超过 max_wait 后必须触发首窗
+    q_timeout = SegmentQueue()
+    c_timeout = RecordingClient()
+    s_timeout = WindowScheduler(
+        c_timeout, q_timeout,
+        first_window_min_segments=2, first_window_min_seconds=8.0, first_window_max_wait=8.0,
+    )
+    q_timeout.append(seg(1, 0.0, 1.5, "孤立短段"))
+    assert s_timeout.tick(1.5).pipeline is None
+    assert s_timeout.tick(7.0).pipeline is None
+    timed_out = s_timeout.tick(9.5)
+    assert timed_out is not None and timed_out.pipeline is not None and timed_out.seq_range == (1, 1)
+
+    # 单个长段 (>=8.0s) 或 force=True 直接触发
+    q_long = SegmentQueue()
+    c_long = RecordingClient()
+    s_long = WindowScheduler(c_long, q_long, first_window_min_segments=2, first_window_min_seconds=8.0, first_window_max_wait=8.0)
+    q_long.append(seg(1, 0.0, 8.2, "完整长句"))
+    long_res = s_long.tick(8.2)
+    assert long_res is not None and long_res.pipeline is not None and long_res.seq_range == (1, 1)
+
+    q_force = SegmentQueue()
+    s_force = WindowScheduler(RecordingClient(), q_force, first_window_min_segments=2, first_window_min_seconds=8.0, first_window_max_wait=8.0)
+    q_force.append(seg(1, 0.0, 1.0, "强制首窗"))
+    assert s_force.tick(1.0, force=True).pipeline is not None
 
 
 def main() -> int:

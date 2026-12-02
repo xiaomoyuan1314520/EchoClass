@@ -27,6 +27,9 @@ HOP_SECONDS = 30.0
 FORCE_ADVANCE_CHAR_FACTOR = 3
 FORCE_ADVANCE_AFTER_FAILURES = 3
 MAX_LOG_ENTRIES = 200
+DEFAULT_FIRST_WINDOW_MIN_SEGMENTS = 2
+DEFAULT_FIRST_WINDOW_MIN_SECONDS = 8.0
+DEFAULT_FIRST_WINDOW_MAX_WAIT = 8.0
 
 REASON_LEVEL = {
     "degraded": "degraded",
@@ -91,12 +94,19 @@ class WindowScheduler:
     def __init__(self, client: OpenAIClient, queue: SegmentQueue, *,
                  enable_correction: bool = False,
                  correction_client: OpenAIClient | None = None,
-                 glossary: Iterable[str] = ()) -> None:
+                 glossary: Iterable[str] = (),
+                 first_window_min_segments: int = 1,
+                 first_window_min_seconds: float = 0.0,
+                 first_window_max_wait: float = 0.0) -> None:
         self._client = client
         self._queue = queue
         self._enable_correction = enable_correction
         self._correction_client = correction_client or client
         self._glossary = tuple(str(term).strip() for term in glossary if str(term).strip())
+        self._first_min_segments = first_window_min_segments
+        self._first_min_seconds = first_window_min_seconds
+        self._first_max_wait = first_window_max_wait
+        self._first_pending_since_ts: float | None = None
         self._prev_segments: tuple[Segment, ...] = ()
         self._watermark = 0
         self._last_emit_ts: float | None = None
@@ -137,7 +147,21 @@ class WindowScheduler:
         before = self._watermark
         pending = [seg for seg in self._queue.all() if seg.seq > before]
         if not pending:
+            self._first_pending_since_ts = None
             return WindowResult(watermark_before=before, watermark_after=before)
+
+        if not force and self._last_emit_ts is None:
+            if self._first_pending_since_ts is None:
+                self._first_pending_since_ts = now_ts
+            pending_span = max(0.0, pending[-1].end_ts - pending[0].start_ts)
+            waited = max(0.0, now_ts - self._first_pending_since_ts)
+            ready = (
+                len(pending) >= max(1, self._first_min_segments)
+                or (self._first_min_seconds > 0 and pending_span >= self._first_min_seconds)
+                or (self._first_max_wait > 0 and waited >= self._first_max_wait)
+            )
+            if not ready:
+                return WindowResult(watermark_before=before, watermark_after=before)
 
         selected = self._select(pending)
         seq_range = (selected[0].seq, selected[-1].seq)
@@ -165,6 +189,7 @@ class WindowScheduler:
                 stop_event=stop_event,
             )
         self._last_emit_ts = now_ts
+        self._first_pending_since_ts = None
 
         after = before
         consumed = 0

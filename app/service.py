@@ -20,7 +20,10 @@ from .asr import ASRCollector
 from .audio_source import AudioSource
 from .client import ChatOptions, OpenAIClient, build_clients
 from .metrics import MetricsRecorder
-from .scheduler import WindowResult, WindowScheduler
+from .scheduler import (DEFAULT_FIRST_WINDOW_MAX_WAIT,
+                        DEFAULT_FIRST_WINDOW_MIN_SECONDS,
+                        DEFAULT_FIRST_WINDOW_MIN_SEGMENTS, WindowResult,
+                        WindowScheduler)
 from .settings import Endpoint, Settings
 
 
@@ -36,12 +39,18 @@ class Service:
                  source: AudioSource, collect: ASRCollector,
                  push_callback: Callable[[dict], None] | None = None,
                  enable_correction: bool = False,
-                 glossary: tuple[str, ...] | list[str] = ()) -> None:
+                 glossary: tuple[str, ...] | list[str] = (),
+                 first_window_min_segments: int = DEFAULT_FIRST_WINDOW_MIN_SEGMENTS,
+                 first_window_min_seconds: float = DEFAULT_FIRST_WINDOW_MIN_SECONDS,
+                 first_window_max_wait: float = DEFAULT_FIRST_WINDOW_MAX_WAIT) -> None:
         self._llm_client = llm_client
         self._collect = collect
         self._scheduler = WindowScheduler(
             llm_client, collect.queue,
             enable_correction=enable_correction, glossary=glossary,
+            first_window_min_segments=first_window_min_segments,
+            first_window_min_seconds=first_window_min_seconds,
+            first_window_max_wait=first_window_max_wait,
         )
         self._source = source
         self._warmup_state = "pending"
@@ -190,7 +199,10 @@ def build_service(settings: Settings, *, llm_client: OpenAIClient | None = None,
                   source: AudioSource | None = None,
                   push_callback: Callable[[dict], None] | None = None,
                   enable_correction: bool = False,
-                  glossary: tuple[str, ...] | list[str] = ()) -> Service:
+                  glossary: tuple[str, ...] | list[str] = (),
+                  first_window_min_segments: int = DEFAULT_FIRST_WINDOW_MIN_SEGMENTS,
+                  first_window_min_seconds: float = DEFAULT_FIRST_WINDOW_MIN_SECONDS,
+                  first_window_max_wait: float = DEFAULT_FIRST_WINDOW_MAX_WAIT) -> Service:
     """装配服务；缺 Key 不抛异常，healthz 会标记 degraded。"""
     client_llm, client_asr = build_clients(settings.llm, settings.asr)
     llm_client = llm_client or client_llm
@@ -205,6 +217,9 @@ def build_service(settings: Settings, *, llm_client: OpenAIClient | None = None,
         push_callback=push_callback,
         enable_correction=enable_correction,
         glossary=glossary,
+        first_window_min_segments=first_window_min_segments,
+        first_window_min_seconds=first_window_min_seconds,
+        first_window_max_wait=first_window_max_wait,
     )
     service._reasons = [
         reason

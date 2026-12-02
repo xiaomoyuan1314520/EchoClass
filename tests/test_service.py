@@ -131,6 +131,9 @@ def test_stop_keeps_inflight_window() -> None:
         service = build_service(
             make_settings(), llm_client=client, asr_client=StubClient(),
             source=source,
+            first_window_min_segments=1,
+            first_window_min_seconds=0.0,
+            first_window_max_wait=0.0,
         )
         service.start()
         service.feed_pcm(b"pcm")
@@ -175,6 +178,41 @@ def test_warmup_failure_does_not_block_start() -> None:
     assert "APITimeoutError" in health["warmup_warning"]
     assert all(health["threads"].values())
     service.stop(timeout=3)
+
+
+def test_service_first_window_waits_for_second_segment() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        class TwoChunkSource:
+            def __init__(self) -> None:
+                self.chunks = []
+                for idx in (1, 2):
+                    path = Path(directory) / f"c{idx}.wav"
+                    path.write_bytes(b"RIFF")
+                    self.chunks.append(AudioChunk(f"c000{idx}", (idx - 1) * 2.0, idx * 2.0, "", path))
+                self.pos = 0
+
+            def push(self, _frame: bytes) -> list[AudioChunk]:
+                if self.pos < len(self.chunks):
+                    item = self.chunks[self.pos]
+                    self.pos += 1
+                    return [item]
+                return []
+
+            def close(self) -> None:
+                pass
+
+        service = build_service(make_settings(), llm_client=StubClient(), asr_client=StubClient(), source=TwoChunkSource())
+        service.start()
+        service.feed_pcm(b"pcm1")
+        time.sleep(0.25)
+        assert service.delivered == []
+        service.feed_pcm(b"pcm2")
+        deadline = time.time() + 3.0
+        while not service.delivered and time.time() < deadline:
+            time.sleep(0.05)
+        assert service.delivered
+        assert service.delivered[0]["seq_range"] == (1, 2)
+        service.stop(timeout=3)
 
 
 def main() -> int:

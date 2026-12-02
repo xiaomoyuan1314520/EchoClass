@@ -1,7 +1,7 @@
 # HANDOFF · EchoClass 项目状态快照
 
 > 用途：压缩上下文用。新会话只要读这一份 + `AGENTS.md`，就能接着干。
-> 更新时间：2026-12-02（自治全量收尾进行中：已完成批次 3 `prompts/04` ASR 纠错并行旁路与 7B 3×3 真跑验收，19 套件 / 117 用例全绿）
+> 更新时间：2026-12-02（自治全量收尾进行中：已完成第 1 项 `prompts/04` 与第 2 项 B3 首窗优化，19 套件 / 120 用例全绿）
 
 ## 1. 项目是什么
 
@@ -49,7 +49,8 @@ requirements-asr.txt ASR 服务与评测依赖（解决 A4）
 | 19 REF_MISSING 停点 | `316d907`：原 `tts_1~3.wav` 原文缺失，经批准改用方案 2 固化参考稿并重新合成 |
 | 20 TTS 样本与 whisper 基线 | `fb9779c`：`tests/fixtures/tts_1~3.ref.txt`、`scripts/gen_tts_fixtures.py`（32.98s 16kHz PCM）、`scripts/eval_asr.py`（`jiwer==4.0.0`）、保存 `tests/fixtures/asr_whisper_small_1~3.txt` 基线 |
 | 21 B1 FunASR 适配器 | `82f1742`：`scripts/asr_server.py` 抽出 `ASRBackend`，接入 `--backend funasr`（`ContextualParaformer` + `CT_Transformer` ONNX）支持 `--no-punc` 与 `--hotwords-file`；修复 `_decode_wav` 重采样步长 bug；新增 `requirements-asr.txt`（关闭 A4）与 `tests/test_asr_server.py`（6 用例）；更新 `config/local.json`、`config/dcu.json`、`DELIVERY.md` |
-| 22~24 批次 3 ASR 纠错 | `4015c13` / `6aa2ef6` / 本批：按附件 A 原文落盘 `prompts/04-asr-correction.md`，新增 `contracts/correction.schema.json` 与 TS 类型、`P1~P9`/`W1~W2` 校验器（`pypinyin==0.55.0` `heteronym=True` + A9 隐私双通道）、`app/correction.py` 补丁引擎、`Segment.raw_text` 与并行旁路（`10s`、`temperature=0`、`max_tokens=600`、失败原文直通无横幅）、`tests/test_correction.py`（7 用例）与 `scripts/eval_correction.py` |
+| 22~24 批次 3 ASR 纠错 | `4015c13` / `6aa2ef6` / `03972b6`：按附件 A 原文落盘 `prompts/04-asr-correction.md`，新增 `contracts/correction.schema.json` 与 TS 类型、`P1~P9`/`W1~W2` 校验器（`pypinyin==0.55.0` `heteronym=True` + A9 隐私双通道）、`app/correction.py` 补丁引擎、`Segment.raw_text` 与并行旁路（`10s`、`temperature=0`、`max_tokens=600`、失败原文直通无横幅）、`tests/test_correction.py`（7 用例）与 `scripts/eval_correction.py` |
+| 25 B3 首窗冷启动门槛 | 本批：`app/scheduler.py` 新增 `DEFAULT_FIRST_WINDOW_MIN_SEGMENTS=2` / `DEFAULT_FIRST_WINDOW_MIN_SECONDS=8.0` / `DEFAULT_FIRST_WINDOW_MAX_WAIT=8.0`；`app/service.py` 默认启用；补充 `test_scheduler.py` / `test_service.py` 用例并完成 FunASR + 7B 实时喂流对比 |
 
 ## 5. B1 实测对比硬数据（2026-12-02）
 
@@ -101,9 +102,20 @@ requirements-asr.txt ASR 服务与评测依赖（解决 A4）
 
 - 结论：所有样本满足 `仅有锚 CER ≤ 原文 CER`、`P_err=0`、纠错耗时 ≤ 同窗 `recon` 耗时；`大鱼鱼→大于零` 按规则被 P6 严格拦下（严禁放宽 P6）。
 
-## 8. 自治队列进度（队列 1~8）
+## 8. B3 首窗优化前后真链路实测（2026-12-02，FunASR + 7B 实时喂流）
+
+> 测试条件：`build_service` 实时（1x）喂入 34.03s `tts_1~3.wav`，`VadConfig(min_chunk=2.0, max_chunk=6.0, silence_run=0.4)`，`HOP_SECONDS=30.0s`。
+
+| 配置 | 首窗覆盖 `seq_range` | 首窗延迟 (`first_lat`) | 30s 窗余量 | 次窗覆盖与延迟 (`second_lat`) | 推送事件数 |
+|---|---|---|---|---|---|
+| 改前 (`min_seg=1, min_sec=0, max_wait=0`) | `(1, 1)`（6s 碎片单段抢发） | `+10.55s`（`ok=True`） | `19.45s` | `(2, 6)` at `+46.04s`（`ok=False`, watermark=1） | 2 |
+| **改后 (B3 默认 `min_seg=2, 8s, 8s`)** | **`(1, 2)`（双段 12s 合批）** | **`+16.76s`（热态）/ `+22.91s`（首轮）**（`ok=True`） | **`13.24s` / `7.09s`** | `(3, 6)` at `+59.00s`（`ok=False`, watermark=2） | 2 |
+
+- 结论：首窗不再在 6s 首块后抢发单条短段，首窗有效覆盖与水位线推进均由 `1` 提升至 `2`（翻倍），首拍 30s 窗内完成重构（余量 `7.09~13.24s`）。
+
+## 9. 自治队列进度（队列 1~8）
 - [x] 1. 批次 3：`prompts/04` ASR 错字纠正并行旁路
-- [ ] 2. B3：单窗延迟与首窗抢发优化
+- [x] 2. B3：单窗延迟与首窗抢发优化
 - [ ] 3. A11 遗留：次窗 R5 失败定性
 - [ ] 4. B4 + A7（cards）：卡片分批打包与总预算
 - [ ] 5. A8：补齐全部校验 Error/Warn 码 100% 覆盖
