@@ -65,9 +65,9 @@ def main() -> int:
     print(f"  音频总长 {total_seconds:.1f}s")
 
     clock = [0.0]
-    # 分块策略：课堂语音连续，断句点少；块越小固定开销越高（实测 2.8s 块的开销占比过半）。
-    # min 2s / max 10s / 静音 0.4s 是实测折中：调用次数少、且仍能在句末切分。
-    vad = VadConfig(sample_rate=16000, min_chunk=2.0, max_chunk=10.0, silence_run=0.4)
+    # 分块策略：课堂语音连续，断句点少；块过大（10s）容易劈裂短尾句或使单行超 evidence.maxLength=40。
+    # min 2s / max 6s / 静音 0.4s 在保证短句完整性的同时控制单段字数。
+    vad = VadConfig(sample_rate=16000, min_chunk=2.0, max_chunk=6.0, silence_run=0.4)
     source = AudioSource(clock=lambda: clock[0], vad=vad)
     collector = ASRCollector(transcriber=asr_client)
     scheduler = WindowScheduler(llm_client, collector.queue)

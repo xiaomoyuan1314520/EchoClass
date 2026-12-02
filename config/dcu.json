@@ -1,10 +1,10 @@
 {
-  "_note": "交付阶段：ASR 与 LLM 均走本地 vLLM，Key 固定 EMPTY。与 dev.json 相比只改了 base_url / api_key / model_name，业务代码零改动。",
+  "_note": "交付阶段：LLM 走本地 vLLM，ASR 走本地 FunASR（paraformer-zh），Key 固定 EMPTY。与 dev.json 相比只改了 base_url / api_key / model_name，业务代码零改动。",
   "profile": "dcu",
   "asr": {
     "base_url": "http://127.0.0.1:8000/v1",
     "api_key": "EMPTY",
-    "model_name": "whisper-large-v3"
+    "model_name": "paraformer-zh"
   },
   "llm": {
     "base_url": "http://127.0.0.1:8000/v1",

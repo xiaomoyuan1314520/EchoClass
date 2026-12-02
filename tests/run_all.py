@@ -13,6 +13,7 @@ sys.path.insert(0, str(HERE.parent))
 
 import test_anki  # noqa: E402
 import test_asr  # noqa: E402
+import test_asr_server  # noqa: E402
 import test_card_normalization  # noqa: E402
 import test_cards_sharded  # noqa: E402
 import test_client_sdk  # noqa: E402
@@ -38,7 +39,7 @@ def main() -> int:
                 + test_deadlines.main()
                 + test_service.main() + test_schemas.main()
                 + test_validator_regressions.main() + test_types.main()
-                + test_asr.main() + test_scheduler.main()
+                + test_asr.main() + test_asr_server.main() + test_scheduler.main()
                 + test_e2e_smoke.main())
     status = "全部通过" if failures == 0 else f"{failures} 个套件失败"
     print(f"\nrun_all: {status}")

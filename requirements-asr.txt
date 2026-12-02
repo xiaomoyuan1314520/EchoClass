@@ -1,0 +1,19 @@
+# EchoClass ASR 服务与客观评测依赖（与核心运行依赖 requirements.txt 隔离，不污染 DCU 核心 5 项）
+# 离线安装（联网机打包 → DCU/离线机安装）：
+#   pip download -r requirements-asr.txt -d wheelhouse
+#   pip install --no-index --find-links wheelhouse -r requirements-asr.txt
+
+# 1. FunASR ONNX 推理路线（默认 --backend funasr，Python 3.14.7 有预编译 wheel，免源码编译）：
+funasr-onnx>=0.3.2,<1        # ContextualParaformer + CT_Transformer ONNX 推理（支持热词与标点开关）
+onnxruntime>=1.20,<2         # ONNX Runtime CPU int8（0 MiB GPU 显存）
+modelscope>=1.20,<2          # 从 ModelScope 国内镜像拉取 Paraformer-zh / CT-Transformer ONNX 权重
+numpy>=1.26,<3               # 16-bit PCM WAV 解码与重采样
+fastapi>=0.115,<1            # /health 与 /v1/audio/transcriptions OpenAI 兼容 HTTP 壳
+uvicorn>=0.30,<1             # ASGI 服务
+
+# 2. ASR 客观评测（scripts/eval_asr.py）：
+jiwer>=4.0,<5                # 标准 CER 计算（不自写编辑距离）
+
+# 3. 回退后端（仅 --backend whisper 对照用，非默认）：
+# faster-whisper>=1.2,<2     # Whisper int8 推理（本壳已用标准库 wave 绕开 PyAV 19 兼容问题）
+# opencc-python-reimplemented>=0.1.7  # Whisper 繁→简确定性转换

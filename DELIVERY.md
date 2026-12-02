@@ -43,7 +43,7 @@ pip install -r requirements.txt
 python tests/run_all.py
 ```
 
-## 6. ASR 契约与实测（2026-12-01）
+## 6. ASR 契约与实测（2026-12-02 已接入 FunASR）
 
 ### 契约
 
@@ -53,40 +53,42 @@ python tests/run_all.py
 | 环境 | 端点 | 状态 |
 |---|---|---|
 | 云端百炼 | `POST /compatible-mode/v1/audio/transcriptions` | **不存在，返回 404**。百炼语音识别走 WebSocket 实时接口 / 异步任务，不兼容 OpenAI 协议 |
-| 本地 whisper | `scripts/asr_server.py` 提供的 `/v1/audio/transcriptions` | 可用 |
+| 本地 FunASR / Whisper | `scripts/asr_server.py` 提供的 `/v1/audio/transcriptions` | 可用（默认 `--backend funasr`） |
 
 结论：**ASR 必须本地化**，云端 ASR 不进入方案。LLM 侧的 OpenAI 兼容假设成立（`/chat/completions` 已验证）。
 
-### 为什么不直接用 faster-whisper-server
+### B1 方案：FunASR ONNX 适配器（`paraformer-zh`）
 
-它用 PyAV 解码音频，而 PyAV 19 删掉了 `metadata_errors` 参数、faster-whisper 1.2.1 仍在传，
-一调就 `TypeError`。上游未修期间用 `scripts/asr_server.py`：标准库 `wave` + numpy 解码，
-不经 PyAV，接口与 OpenAI 一致。
+- 底层通过 `funasr-onnx>=0.3.2`（`ContextualParaformer` + 可选 `CT_Transformer` 标点恢复）加载 ModelScope 官方量化 ONNX 权重：
+  - ASR：`iic/speech_paraformer-large-contextual_asr_nat-zh-cn-16k-common-vocab8404-onnx`（原生支持热词，通过 `--hotwords-file` 读取 GLOSSARY；兼容 `model_eb.onnx` → `model_eb_quant.onnx`）
+  - 标点：`damo/punc_ct-transformer_zh-cn-common-vocab272727-onnx`（支持 `--no-punc` 独立关闭）
+- **CPU int8 推理，额外 GPU 显存占用 0 MiB**，避免与本机 8GB 显存上的 7B LLM 抢资源。
+- **DCU 交付说明**：海光 DCU 上没有 CUDA（`faster-whisper` / `ctranslate2` 无法加速），FunASR 支持 PyTorch-ROCm（DCU 官方适配）与 CPU ONNXRuntime；**当前仅在本地 Windows CPU 上实测通过，DCU 平台属于「依据文档，未实测」**。
+- ASR 与评测依赖独立维护在 `requirements-asr.txt`（核心 `requirements.txt` 保持 5 项不污染），离线打包命令：
+  `pip download -r requirements-asr.txt -d wheelhouse && pip install --no-index --find-links wheelhouse -r requirements-asr.txt`。
 
-### 实测数字（RTX 5060 / CPU 推理 / whisper-small int8）
+### 回退后端：为什么保留 `--backend whisper` 而不用 faster-whisper-server
 
-| 指标 | 数值 | 说明 |
-|---|---|---|
-| 转写吞吐 | 24.3s 音频 → **8.5s** | 2.9 倍实时 |
-| 窗口重构 | 24.3s 窗口 → **10.8s** | 本地 7B（Ollama），含校验与规范化 |
-| 单窗合计 | **19.3s / 30s 窗口** | 余量 10.7s |
-| 中文识别 | 「顶点式→顶点是」「大于零→大鱼鳞」 | whisper-small 上限，需 medium / FunASR |
+`faster-whisper-server` 走 PyAV 解码音频，而 PyAV 19 删掉了 `metadata_errors` 参数、faster-whisper 1.2.1 仍在传，一调就 `TypeError`。`scripts/asr_server.py` 用标准库 `wave` + `numpy` 解码绕开 PyAV，并在 whisper 路径下用 `opencc` `t2s` 做确定性繁简转换（不用 `initial_prompt`，实测会把「系数」识别成「细数」）。
 
-速度结论：**分块粒度比模型大小更影响吞吐**。同样音频，min 1s / max 8s / 静音 0.25s
-配 `beam_size=5` 时 31.3s；改成 min 2s / max 10s / 静音 0.4s 配 `beam_size=1` 后 8.5s。
+### 实测对比（3 段干净 TTS 语音，总长 32.98s / 118 字，CPU 推理）
 
-### 繁简问题
+| 后端与配置 | 3 段总耗时 | 逐段耗时 (tts_1/2/3) | 总 CER (`jiwer`) | 逐段 CER | 关键词命中 (`顶点式/大于零/小于零/系数`) | 额外 GPU 显存 |
+|---|---|---|---|---|---|---|
+| `whisper-small` int8 CPU（基线） | **7.117s** (RTF 0.216) | 2.567s / 2.330s / 2.220s | **13.56%** | 11.90% / 20.00% / 8.33% | **0/4** | — |
+| `FunASR` 带标点（无热词） | **1.497s** (RTF 0.045) | 0.800s / 0.380s / 0.318s | **4.24%** | 2.38% / 7.50% / 2.78% | **2/4**（大于零、小于零） | **0 MiB** (199→199 MiB) |
+| `FunASR` 不带标点 (`--no-punc`) | **1.570s** (RTF 0.048) | 0.791s / 0.428s / 0.351s | **4.24%** | 2.38% / 7.50% / 2.78% | **2/4**（大于零、小于零） | **0 MiB** |
+| `FunASR` 带标点 + 热词 (4词) | **1.490s**（首轮）/ **1.312s**（热态） | 首轮 0.755/0.387/0.348s；热态 0.709/0.317/0.286s | **1.69%** | 0.00% / 2.50% / 2.78% | **4/4**（全部命中） | **0 MiB** |
 
-whisper 在 `language="zh"` 下会随机输出繁体。**不要用 `initial_prompt` 纠正**——实测会把
-「系数」识别成「细数」，引入新错。用 `opencc` 的 `t2s` 做确定性转换。
+> 局限声明：以上样本为 3 段干净 TTS 合成语音（约 118 字 / 32.98s），不代表真实课堂噪声与多口音场景（真实课堂样本留占位 `[REAL_CLASSROOM_SAMPLE]`）。
 
-### 端到端冒烟
+### 端到端冒烟（FunASR CPU + Ollama 7B）
 
 ```bash
-python scripts/asr_server.py --model small --port 8000   # 终端 A
-python scripts/e2e_audio.py --profile local              # 终端 B
+python scripts/asr_server.py --backend funasr --port 8000   # 终端 A（首次下载模型后约 2.3s 就绪）
+python scripts/e2e_audio.py --profile local                 # 终端 B
 ```
 
-`scripts/e2e_audio.py` 用三段 TTS 合成音频走完整链路（分块→转写→去重→窗口→重构→校验），
-时间戳由喂入音频的累计时长驱动，可重复运行。
+实测（34.0s 拼接音频，`VadConfig(min_chunk=2.0, max_chunk=6.0, silence_run=0.4)`）：ASR 转写 **1.5s** + 7B LLM 重构 **10.3s** = **11.8s / 30s 窗口**（余量 **18.2s**），`errors=0, warnings=2(R8)`，Ollama 加载 7B 后显存 `5084 / 8151 MiB`（FunASR 未占用任何额外显存）。
+
 
