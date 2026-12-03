@@ -167,6 +167,22 @@ def test_create_backend_rejects_unknown_backend() -> None:
         raise AssertionError("未知 backend 应抛出 ValueError")
 
 
+def test_normalize_math_symbols_glossary_gated() -> None:
+    raw = "如果利姆FX存在，如果内蒙FX，西塔大于零，德尔塔大于零，半径二派。"
+    # 未配置数学符号热词时，保持原样（保护地理/人文中的"内蒙""西塔"）
+    assert asr_server._normalize_math_symbols(raw, "历史|地理|内蒙古") == raw
+    assert asr_server._normalize_math_symbols(raw, None) == raw
+
+    glossary = "函数极限|唯一性|lim|f（x）|θ|δ|π"
+    normed = asr_server._normalize_math_symbols(raw, glossary)
+    assert normed == "如果lim f(x)存在，如果lim f(x)，θ大于零，δ大于零，半径二π。"
+
+    # ContextualParaformer 仅接收纯中文/字母/数字热词，过滤 f(x) 与希腊字母
+    merged = asr_server._merge_hotwords([], glossary)
+    filtered = asr_server._filter_funasr_hotwords(merged)
+    assert filtered == "函数极限 唯一性 lim"
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

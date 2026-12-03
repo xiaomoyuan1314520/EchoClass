@@ -229,6 +229,79 @@ def test_normalize_rag_moves_single_direct_citation_first() -> None:
     assert any(e.startswith("[G5]") for e in rep_g5.errors)
 
 
+def test_normalize_rag_handles_high_precision_slice_timestamps() -> None:
+    from app.pipeline import _normalize_rag
+
+    slices = [
+        {"id": "S1", "start_ts": 0.0, "end_ts": 6.199126299994532, "speaker": "", "text": "函数一性的唯一性，如果利姆FX存在。那么这个极限唯一。"},
+        {"id": "S2", "start_ts": 6.21, "end_ts": 5.99, "speaker": "", "text": "边界舍入检查占位片段。"},
+    ]
+    obj = {
+        "schema_version": "1.0",
+        "status": "answered",
+        "answer_type": "definition",
+        "answer": "课堂通过唯一性定理介绍了极限的性质。",
+        "citations": [{
+            "slice_id": "S1",
+            "start_ts": 0.0,
+            "end_ts": 6.2,
+            "time_label": "00:00:00~00:01:02",
+            "quote": "那么这个极限唯一",
+            "relation": "direct",
+        }],
+        "missing": None,
+        "conflict": False,
+        "followups": [],
+    }
+    normed, changed, force_retry = _normalize_rag(copy.deepcopy(obj), slices)
+    assert changed is True and force_retry is False
+    assert normed["citations"][0]["time_label"] == "00:00:00~00:00:06"
+
+    edge = copy.deepcopy(obj)
+    edge["citations"][0]["slice_id"] = "S2"
+    edge["citations"][0]["start_ts"] = 6.2
+    edge["citations"][0]["end_ts"] = 6.0
+    normed_edge, changed_edge, _ = _normalize_rag(edge, slices)
+    assert changed_edge is True
+    assert normed_edge["citations"][0]["time_label"] == "00:00:06~00:00:06"
+
+
+def test_r4_allows_omitting_chunk_boundary_period_only() -> None:
+    raw = (
+        "WINDOW: 7.0-14.8\n"
+        "[7.0-11.6] 定理二函数极限的局部有界限，如果内蒙FX。\n"
+        "[11.7-14.8] 等于那么存在常数m等于零和。\n"
+    )
+    ok_obj = {
+        "schema_version": "1.0",
+        "window_start_ts": 7.0,
+        "window_end_ts": 14.8,
+        "coverage": "partial",
+        "key_points": [
+            {
+                "id": "kp_01",
+                "text": "定理二说明函数极限具有局部有界性并存在常数m",
+                "evidence": "定理二函数极限的局部有界限，如果内蒙FX等于那么存在常数m等于零和",
+                "keywords": ["函数极限", "局部有界性"],
+                "start_ts": 7.0,
+                "end_ts": 14.8,
+            }
+        ],
+        "definitions": [],
+        "emphasis": [],
+        "todos": [],
+        "prequestion": [],
+    }
+    ok_rep = validators.validate_notes(raw, ok_obj)
+    assert ok_rep.ok, f"去掉切块边界句号不应触发 R4: {ok_rep.errors}"
+
+    # 若篡改/删漏片段内部的文字，仍必须严格被 R4 拦截
+    bad_obj = copy.deepcopy(ok_obj)
+    bad_obj["key_points"][0]["evidence"] = "定理二函数极限局部有界限，如果内蒙FX等于那么存在常数m等于零和"
+    bad_rep = validators.validate_notes(raw, bad_obj)
+    assert any(e.startswith("[R4]") for e in bad_rep.errors)
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

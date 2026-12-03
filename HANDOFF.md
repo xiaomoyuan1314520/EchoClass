@@ -9,7 +9,7 @@
 本仓库已交付完整端到端闭环：**提示词层 + 调用契约 + 校验器 + 业务编排 + 本地 FunASR 适配 + SQLite/FastAPI/WS 网关 + 零构建无障碍前端 (`web/`)**。
 最终交付形态是 **DCU 本地部署（vLLM + 本地 ASR）**，开发期可用云端或本机 Ollama。
 
-## 2. 仓库结构（E:\EchoClass，22 个测试套件 / 143 个用例全绿）
+## 2. 仓库结构（E:\EchoClass，22 个测试套件 / 146 个用例全绿）
 
 ```
 prompts/    01 语义重构 / 02 RAG 追问 / 03 复习卡片 / 04 ASR 纠错 ← 只读，单一真相源
@@ -64,7 +64,8 @@ requirements-asr.txt ASR 服务与评测依赖（解决 A4）
 | 35 无障碍完整前端工作台 | `ea767ec`：新增 `web/index.html`、`web/styles.css`、`web/app.js`（麦克风实时收音/WAV 试跑、实时音量电平条、高对比深浅主题、字号调节、双栏字幕与笔记回跳、RAG 追问、挖空卡片与 `.apkg` 下载）并完成 HTTP 活体联调 |
 | 36 跨段 R4 与短切片修复 | `1b2c8de`：在不放宽逐字校验的前提下按 `joined_transcript` 检查跨相邻片段原文 R4，`build_lesson_slices` 支持合并短尾切片，完善 Schema 字符超限与 `[G7]` 回灌提示 |
 | 37 快慢双轨与体验修复 | `5c8c0b3`：新增 ASR 完成即推送的 `segment_callback` 秒级快轨，修复 `Service.stop(flush=True)` 并发竞态导致的 `ApiError(0)`；补充 RAG 示例 B 防泄漏与矛盾 `not_covered` 拦截，`_normalize_rag` 确定性重算 `time_label`；新增空笔记触发制卡前自动补跑重构，以及课程删除与问答清空能力 |
-| 38 最终收尾与文档同步 | `_normalize_rag` 新增唯一 `direct` 引用确定性前置排序；完成 `README.md`、`DELIVERY.md`、`HANDOFF.md` 全量收尾同步 |
+| 38 最终收尾与文档同步 | `b9e0eb9`：`_normalize_rag` 新增唯一 `direct` 引用确定性前置排序；完成 `README.md`、`DELIVERY.md`、`HANDOFF.md` 全量收尾同步 |
+| 39 实测精度与符号优化 | 本批：`_normalize_rag` 按 1 位小数对齐浮点切片戳修复真实录音 `[G3]`；`validate_notes` 兼容切块边界句号消除 `[R4]` 跨段误杀；`max_chunk` 调至 `6.0s`；`asr_server.py` 新增按术语表按需启用的数学口语符号规范化（支持 `lim`/`f(x)`/`θ`/`δ` 等） |
 
 ## 5. B1 实测对比硬数据（2026-12-02）
 

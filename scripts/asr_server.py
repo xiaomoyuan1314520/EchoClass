@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import io
 import os
+import re
 import shutil
 import wave
 from pathlib import Path
@@ -174,7 +175,7 @@ class WhisperBackend:
 
     def transcribe(self, audio: np.ndarray, language: str = "zh", beam_size: int = 1,
                    hotwords: str | None = None) -> str:
-        del hotwords
+        del beam_size, hotwords
         if audio.size == 0:
             return ""
         # beam_size 默认 1：课堂实时场景优先吞吐，1 与 5 的中文差异实测很小
@@ -184,7 +185,9 @@ class WhisperBackend:
             beam_size=max(1, min(beam_size, 5)),
         )
         text = "".join(seg.text for seg in segments).strip()
-        return _to_simplified(text) if (language or "").startswith("zh") else text
+        if (language or "").startswith("zh"):
+            text = _to_simplified(text)
+        return _normalize_math_symbols(text, hotwords)
 
 
 def _merge_hotwords(base_words: list[str], extra_raw: str | None) -> str:
@@ -192,11 +195,75 @@ def _merge_hotwords(base_words: list[str], extra_raw: str | None) -> str:
         return " ".join(base_words)
     seen = set(base_words)
     merged = list(base_words)
-    for token in str(extra_raw).replace("|", " ").replace("，", " ").replace(",", " ").split():
+    cleaned = re.sub(r"[|,，;；、]+", " ", str(extra_raw))
+    for token in cleaned.split():
         if token and token not in seen:
             seen.add(token)
             merged.append(token)
     return " ".join(merged)
+
+
+_FUNASR_TOKEN_RE = re.compile(r"^[\u4e00-\u9fffA-Za-z0-9]+$")
+_MATH_FN_RES = {
+    fn: re.compile(rf"(?<![A-Za-z0-9]){fn}\s*[xX](?![A-Za-z0-9])", re.IGNORECASE)
+    for fn in ("f", "g", "h")
+}
+_MATH_LIM_RE = re.compile(
+    r"(?:利姆|内蒙|里姆|立姆|李姆)(?=\s*(?:[fgh]\(x\)|[fghFGH][xX]|[a-zA-Z]|趋|函数|存在))"
+)
+_MATH_PI_RE = re.compile(
+    r"(?<=[\d二三四半负正大于小于等于加减乘除])派|派(?=[\d大于小于等于加减乘除方分])"
+)
+_GREEK_SYMBOL_RULES = (
+    ({"θ", "theta"}, re.compile(r"西塔|希塔|塞塔|西他"), "θ"),
+    ({"δ", "delta"}, re.compile(r"德尔塔|得尔塔|戴尔塔"), "δ"),
+    ({"ε", "epsilon"}, re.compile(r"伊普西龙|艾普西龙|依普西龙|伊普西隆"), "ε"),
+    ({"α", "alpha"}, re.compile(r"阿尔法"), "α"),
+    ({"β", "beta"}, re.compile(r"贝塔|倍塔"), "β"),
+    ({"λ", "lambda"}, re.compile(r"兰姆达|拉姆达|兰布达"), "λ"),
+    ({"ω", "omega"}, re.compile(r"欧米伽|欧米茄|奥米伽"), "ω"),
+    ({"σ", "sigma"}, re.compile(r"西格玛|西格马"), "σ"),
+)
+
+
+def _filter_funasr_hotwords(merged_hotwords: str) -> str:
+    """只保留纯中文/字母/数字热词送入 ContextualParaformer，避免括号或希腊字母干扰解码。"""
+    tokens = [tok for tok in (merged_hotwords or "").split() if _FUNASR_TOKEN_RE.match(tok)]
+    return " ".join(tokens)
+
+
+def _normalize_math_symbols(text: str, hotwords_raw: str | None) -> str:
+    """严格按术语表按需规范化高数/函数口语符号（未配置对应符号时不改动正文）。"""
+    if not text or not hotwords_raw:
+        return text
+    normalized_hw = str(hotwords_raw).replace("（", "(").replace("）", ")")
+    tokens = {
+        tok.strip() for tok in re.split(r"[\s|,，;；、]+", normalized_hw) if tok.strip()
+    }
+    if not tokens:
+        return text
+    lower_tokens = {tok.lower() for tok in tokens}
+
+    out = text
+    for fn, pattern in _MATH_FN_RES.items():
+        if f"{fn}(x)" in lower_tokens:
+            out = pattern.sub(f"{fn}(x)", out)
+
+    if "lim" in lower_tokens:
+        out = _MATH_LIM_RE.sub("lim ", out)
+        out = re.sub(r" {2,}", " ", out)
+
+    if "Δ" in tokens and "δ" not in tokens and "delta" not in lower_tokens:
+        out = re.sub(r"德尔塔|得尔塔|戴尔塔", "Δ", out)
+
+    for triggers, pattern, symbol in _GREEK_SYMBOL_RULES:
+        if any((t in tokens or t in lower_tokens) for t in triggers):
+            out = pattern.sub(symbol, out)
+
+    if "π" in tokens or "pi" in lower_tokens:
+        out = _MATH_PI_RE.sub("π", out)
+
+    return out
 
 
 class FunASRBackend:
@@ -259,13 +326,14 @@ class FunASRBackend:
         if audio.size == 0:
             return ""
         merged_hotwords = _merge_hotwords(self._hotwords_list, hotwords)
-        res = self._asr(audio, hotwords=merged_hotwords)
+        asr_hotwords = _filter_funasr_hotwords(merged_hotwords)
+        res = self._asr(audio, hotwords=asr_hotwords)
         text = _extract_funasr_text(res)
         if not text:
             return ""
         if self._punc is not None:
             text = _extract_punc_text(self._punc(text), text)
-        return text
+        return _normalize_math_symbols(text, merged_hotwords)
 
 
 def create_backend(

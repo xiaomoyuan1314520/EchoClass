@@ -233,6 +233,9 @@ def validate_notes(raw_input: str, obj: Any) -> Report:
     pairs = {(round(a, 1), round(b, 1)) for a, b, _ in segments}
     haystack = norm(raw_input)
     joined_transcript = norm("".join(seg_text for _, _, seg_text in segments))
+    joined_no_boundary_punc = norm(
+        "".join(seg_text.rstrip("。！？.!?") for _, _, seg_text in segments)
+    )
 
     total = 0
     seen_ids: set[str] = set()
@@ -260,7 +263,12 @@ def validate_notes(raw_input: str, obj: Any) -> Report:
 
             text = str(item.get("text") or item.get("statement") or "")
             evidence = norm(str(item.get("evidence", "")))
-            if evidence and evidence not in haystack and evidence not in joined_transcript:
+            if (
+                evidence
+                and evidence not in haystack
+                and evidence not in joined_transcript
+                and evidence not in joined_no_boundary_punc
+            ):
                 rep.error(
                     "R4",
                     f"{where}.evidence 不是输入原文的连续子串: {evidence[:40]!r}"

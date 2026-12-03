@@ -158,7 +158,7 @@ def _normalize_rag(data: dict, slices: list[dict]) -> tuple[dict, bool, bool]:
     if not isinstance(citations, list) or not citations:
         return data, False, False
     slice_map = {
-        str(item["id"]): (float(item["start_ts"]), float(item["end_ts"]))
+        str(item["id"]): (round(float(item["start_ts"]), 1), round(float(item["end_ts"]), 1))
         for item in slices
         if isinstance(item, dict) and "id" in item and "start_ts" in item and "end_ts" in item
     }
