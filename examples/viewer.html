@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EchoClass · 实时语义重构前端接入样例</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --card: #ffffff;
+      --ink: #141c24;
+      --muted: #52606d;
+      --border: #d9e2ec;
+      --accent: #0b5fff;
+      --sugg-bg: #fff4d6;
+      --sugg-border: #d97706;
+      --sugg-ink: #7c2d12;
+      --anch-bg: #e6f4ea;
+      --anch-ink: #137333;
+      --degraded-bg: #fff8e1;
+      --degraded-border: #f59e0b;
+      --error-bg: #fef2f2;
+      --error-border: #dc2626;
+      --dropped-bg: #eff6ff;
+      --dropped-border: #2563eb;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.6;
+    }
+    header {
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      padding: 16px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    header h1 { margin: 0; font-size: 1.25rem; }
+    .meta { color: var(--muted); font-size: 0.9rem; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    button, .file-btn {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--ink);
+      padding: 6px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.9rem;
+    }
+    button.active {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+    main { max-width: 1120px; margin: 20px auto; padding: 0 20px 40px; }
+    .banners { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+    .banner {
+      padding: 10px 14px;
+      border-radius: 8px;
+      border-left: 5px solid;
+      font-weight: 500;
+    }
+    .banner-degraded { background: var(--degraded-bg); border-color: var(--degraded-border); }
+    .banner-error { background: var(--error-bg); border-color: var(--error-border); }
+    .banner-dropped { background: var(--dropped-bg); border-color: var(--dropped-border); }
+    .layout { display: grid; grid-template-columns: 1fr 1.35fr; gap: 18px; }
+    @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px 18px;
+    }
+    .panel h2 { margin: 0 0 12px; font-size: 1.05rem; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .seg { padding: 8px 10px; border-radius: 6px; margin-bottom: 8px; background: #fafbfd; border: 1px solid #eef2f6; }
+    .seg-head { font-size: 0.82rem; color: var(--muted); display: flex; justify-content: space-between; }
+    .seg-body { margin-top: 4px; font-size: 1rem; }
+    .cat-block { margin-bottom: 16px; }
+    .cat-title { font-size: 0.92rem; font-weight: 700; color: var(--accent); margin: 0 0 8px; }
+    .note-item { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+    .note-main { font-weight: 600; font-size: 0.98rem; }
+    .note-sub { font-size: 0.88rem; color: var(--muted); margin-top: 4px; }
+    .evidence { margin-top: 6px; padding: 6px 8px; background: #f8fafc; border-radius: 6px; font-size: 0.88rem; }
+    .tag {
+      display: inline-block;
+      font-size: 0.75rem;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: #e2e8f0;
+      color: #334155;
+      margin-right: 6px;
+    }
+    .tag-anchored { background: var(--anch-bg); color: var(--anch-ink); font-weight: 600; }
+    .sugg-pill {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 4px;
+      background: var(--sugg-bg);
+      border: 1px solid var(--sugg-border);
+      color: var(--sugg-ink);
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-weight: 600;
+    }
+    .sugg-label { font-size: 0.82em; opacity: 0.9; }
+    .empty { color: var(--muted); font-size: 0.9rem; font-style: italic; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>EchoClass · 课堂实时语义重构预览</h1>
+      <div id="meta" class="meta">加载中…</div>
+    </div>
+    <div class="controls">
+      <button id="btnDisplay" class="active" type="button">纠错展示（含〔建议：to〕）</button>
+      <button id="btnRaw" type="button">原始 ASR 转写</button>
+      <label class="file-btn">
+        打开 WindowView JSON
+        <input id="fileInput" type="file" accept=".json,application/json" hidden />
+      </label>
+    </div>
+  </header>
+
+  <main>
+    <div id="banners" class="banners"></div>
+    <div class="layout">
+      <section class="panel">
+        <h2>实时字幕流（display_segments）</h2>
+        <div id="segments"></div>
+      </section>
+      <section class="panel">
+        <h2>结构化笔记（Notes · 五类分区）</h2>
+        <div id="notes"></div>
+      </section>
+    </div>
+  </main>
+
+  <script id="default-view" type="application/json">
+{
+  "window_start": 128.0,
+  "window_end": 158.0,
+  "seq_range": [12, 16],
+  "banners": [
+    {
+      "level": "dropped",
+      "message": "示例提示：此前网络波动丢弃过旧积压片段，当前窗口已恢复同步",
+      "seq_range": [10, 11]
+    }
+  ],
+  "data": {
+    "schema_version": "1.0",
+    "window_start_ts": 128.0,
+    "window_end_ts": 158.0,
+    "coverage": "partial",
+    "key_points": [
+      {
+        "id": "kp_01",
+        "text": "二次函数顶点式 y=a(x-h)^2+k 可直接读出顶点",
+        "evidence": "我们来看二次函数的顶点是，y 等于 a 乘 x 减 h 的平方加 k",
+        "keywords": ["顶点式", "二次函数", "顶点"],
+        "start_ts": 128.0,
+        "end_ts": 131.2
+      },
+      {
+        "id": "kp_02",
+        "text": "系数 a 的符号决定抛物线开口方向",
+        "evidence": "a 决定开口方向，a 大鱼鳞开口向上，a 小于零开口向下",
+        "keywords": ["系数a", "开口方向", "符号"],
+        "start_ts": 135.0,
+        "end_ts": 141.6
+      }
+    ],
+    "definitions": [
+      {
+        "id": "df_01",
+        "term": "顶点式",
+        "statement": "y 等于 a 乘 x 减 h 的平方加 k，a 决定开口方向",
+        "formula_or_latex": "y=a(x-h)^2+k",
+        "evidence": "二次函数的顶点是，y 等于 a 乘 x 减 h 的平方加 k",
+        "start_ts": 128.0,
+        "end_ts": 131.2
+      }
+    ],
+    "emphasis": [
+      {
+        "id": "em_01",
+        "text": "a 的符号判断考试必考",
+        "marker": "repeat",
+        "evidence": "记住啊，这个考试必考",
+        "start_ts": 141.6,
+        "end_ts": 144.0
+      }
+    ],
+    "todos": [
+      {
+        "id": "td_01",
+        "text": "课本第四十二页第三题、第五题",
+        "due_hint": "下周一",
+        "evidence": "作业是课本第四十二页第三题和第五题，下周一交",
+        "start_ts": 144.0,
+        "end_ts": 149.3
+      }
+    ],
+    "prequestion": [
+      {
+        "id": "pq_01",
+        "text": "老师说的那个细数 a 是干嘛的？",
+        "basis": "student_asked",
+        "evidence": "老师，那个细数 a 是什么",
+        "start_ts": 131.2,
+        "end_ts": 135.0
+      }
+    ]
+  },
+  "display_segments": [
+    {
+      "seq": 12,
+      "start_ts": 128.0,
+      "end_ts": 131.2,
+      "speaker": "老师",
+      "raw_text": "我们来看二次函数的顶点是，y 等于 a 乘 x 减 h 的平方加 k",
+      "text": "我们来看二次函数的顶点式，y 等于 a 乘 x 减 h 的平方加 k"
+    },
+    {
+      "seq": 13,
+      "start_ts": 131.2,
+      "end_ts": 135.0,
+      "speaker": "学生A",
+      "raw_text": "老师，那个细数 a 是什么",
+      "text": "老师，那个系数 a 是什么"
+    },
+    {
+      "seq": 14,
+      "start_ts": 135.0,
+      "end_ts": 141.6,
+      "speaker": "老师",
+      "raw_text": "a 决定开口方向，a 大鱼鳞开口向上，a 小于零开口向下",
+      "text": "a 决定开口方向，a 大鱼鳞〔建议：大于零〕开口向上，a 小于零开口向下"
+    },
+    {
+      "seq": 15,
+      "start_ts": 141.6,
+      "end_ts": 144.0,
+      "speaker": "老师",
+      "raw_text": "记住啊，这个考试必考",
+      "text": "记住啊，这个考试必考"
+    },
+    {
+      "seq": 16,
+      "start_ts": 144.0,
+      "end_ts": 149.3,
+      "speaker": "老师",
+      "raw_text": "作业是课本第四十二页第三题和第五题，下周一交",
+      "text": "作业是课本第四十二页第三题和第五题，下周一交"
+    }
+  ],
+  "display_data": {
+    "schema_version": "1.0",
+    "window_start_ts": 128.0,
+    "window_end_ts": 158.0,
+    "coverage": "partial",
+    "key_points": [
+      {
+        "id": "kp_01",
+        "text": "二次函数顶点式 y=a(x-h)^2+k 可直接读出顶点",
+        "evidence": "我们来看二次函数的顶点式，y 等于 a 乘 x 减 h 的平方加 k",
+        "keywords": ["顶点式", "二次函数", "顶点"],
+        "start_ts": 128.0,
+        "end_ts": 131.2
+      },
+      {
+        "id": "kp_02",
+        "text": "系数 a 的符号决定抛物线开口方向",
+        "evidence": "a 决定开口方向，a 大鱼鳞〔建议：大于零〕开口向上，a 小于零开口向下",
+        "keywords": ["系数a", "开口方向", "符号"],
+        "start_ts": 135.0,
+        "end_ts": 141.6
+      }
+    ],
+    "definitions": [
+      {
+        "id": "df_01",
+        "term": "顶点式",
+        "statement": "y 等于 a 乘 x 减 h 的平方加 k，a 决定开口方向",
+        "formula_or_latex": "y=a(x-h)^2+k",
+        "evidence": "二次函数的顶点式，y 等于 a 乘 x 减 h 的平方加 k",
+        "start_ts": 128.0,
+        "end_ts": 131.2
+      }
+    ],
+    "emphasis": [
+      {
+        "id": "em_01",
+        "text": "a 的符号判断考试必考",
+        "marker": "repeat",
+        "evidence": "记住啊，这个考试必考",
+        "start_ts": 141.6,
+        "end_ts": 144.0
+      }
+    ],
+    "todos": [
+      {
+        "id": "td_01",
+        "text": "课本第四十二页第三题、第五题",
+        "due_hint": "下周一",
+        "evidence": "作业是课本第四十二页第三题和第五题，下周一交",
+        "start_ts": 144.0,
+        "end_ts": 149.3
+      }
+    ],
+    "prequestion": [
+      {
+        "id": "pq_01",
+        "text": "老师说的那个细数 a 是干嘛的？",
+        "basis": "student_asked",
+        "evidence": "老师，那个系数 a 是什么",
+        "start_ts": 131.2,
+        "end_ts": 135.0
+      }
+    ]
+  }
+}
+  </script>
+
+  <script>
+    (function () {
+      const CATEGORIES = [
+        ["key_points", "核心要点 (key_points)"],
+        ["definitions", "概念定义 (definitions)"],
+        ["emphasis", "重点强调 (emphasis)"],
+        ["todos", "作业与待办 (todos)"],
+        ["prequestion", "课前/课中疑问 (prequestion)"]
+      ];
+      const LEVEL_LABELS = { degraded: "服务降级", error: "校验失败", dropped: "积压淘汰" };
+      const MARKER_LABELS = { repeat: "重复强调", slow: "放慢强调", explicit: "明确点出", board: "板书" };
+      const BASIS_LABELS = { student_asked: "学生提问", teacher_hinted: "教师提示", knowledge_point: "知识点延伸" };
+
+      let currentView = JSON.parse(document.getElementById("default-view").textContent);
+      let showDisplay = true;
+
+      function escapeHtml(text) {
+        return String(text == null ? "" : text)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      // 将「原文〔建议：to〕」安全高亮渲染，防止 XSS。
+      function renderHighlighted(text) {
+        const str = String(text == null ? "" : text);
+        const re = /([^\s，。！？；,\.!?;\〔\〕]+)〔建议：([^〕]+)〕/g;
+        let out = "";
+        let last = 0;
+        let match;
+        while ((match = re.exec(str)) !== null) {
+          out += escapeHtml(str.slice(last, match.index));
+          out += '<span class="sugg-pill">' + escapeHtml(match[1]) +
+                 '<span class="sugg-label">〔建议：' + escapeHtml(match[2]) + '〕</span></span>';
+          last = re.lastIndex;
+        }
+        out += escapeHtml(str.slice(last));
+        return out;
+      }
+
+      function render() {
+        const view = currentView;
+        const notes = (showDisplay && view.display_data) ? view.display_data : view.data;
+        const seqText = view.seq_range ? "#" + view.seq_range[0] + "–#" + view.seq_range[1] : "无";
+        const covText = notes ? notes.coverage : "unknown";
+        document.getElementById("meta").textContent =
+          "窗口 " + view.window_start + "s–" + view.window_end + "s | 片段 " + seqText + " | coverage=" + covText;
+
+        const bannersEl = document.getElementById("banners");
+        bannersEl.innerHTML = (view.banners || []).map(function (b) {
+          const level = LEVEL_LABELS[b.level] ? b.level : "error";
+          const sr = b.seq_range ? " (seq " + b.seq_range[0] + "–" + b.seq_range[1] + ")" : "";
+          return '<div class="banner banner-' + level + '">[' + (LEVEL_LABELS[level] || level) + '] ' +
+                 escapeHtml(b.message) + escapeHtml(sr) + "</div>";
+        }).join("");
+
+        const segs = view.display_segments || [];
+        document.getElementById("segments").innerHTML = segs.length ? segs.map(function (seg) {
+          const text = showDisplay ? (seg.text || seg.raw_text) : (seg.raw_text || seg.text);
+          const hasAnchored = showDisplay && seg.raw_text && seg.text && seg.raw_text !== seg.text && seg.text.indexOf("〔建议：") === -1;
+          const badge = hasAnchored ? '<span class="tag tag-anchored">已应用有锚纠错</span>' : "";
+          const spk = seg.speaker ? escapeHtml(seg.speaker) + ": " : "";
+          return '<div class="seg"><div class="seg-head"><span>#' + escapeHtml(seg.seq) + " [" +
+                 escapeHtml(seg.start_ts) + "s–" + escapeHtml(seg.end_ts) + "s]</span>" + badge +
+                 '</div><div class="seg-body">' + spk + renderHighlighted(text) + "</div></div>";
+        }).join("") : '<div class="empty">当前视图未包含 display_segments。</div>';
+
+        const notesEl = document.getElementById("notes");
+        if (!notes) {
+          notesEl.innerHTML = '<div class="empty">当前窗口无有效重构笔记（可能处于降级或校验失败状态）。</div>';
+          return;
+        }
+        notesEl.innerHTML = CATEGORIES.map(function (pair) {
+          const key = pair[0], title = pair[1];
+          const items = Array.isArray(notes[key]) ? notes[key] : [];
+          const body = items.length ? items.map(function (item) {
+            let mainHtml = "";
+            let subHtml = "";
+            if (key === "definitions") {
+              mainHtml = escapeHtml(item.term) + "：" + escapeHtml(item.statement);
+              subHtml = item.formula_or_latex ? "公式：<code>" + escapeHtml(item.formula_or_latex) + "</code>" : "";
+            } else {
+              mainHtml = escapeHtml(item.text);
+              if (key === "key_points" && Array.isArray(item.keywords)) {
+                subHtml = item.keywords.map(function (kw) { return '<span class="tag">' + escapeHtml(kw) + "</span>"; }).join("");
+              } else if (key === "emphasis") {
+                subHtml = '<span class="tag">' + escapeHtml(MARKER_LABELS[item.marker] || item.marker) + "</span>";
+              } else if (key === "todos") {
+                subHtml = item.due_hint ? "截止：" + escapeHtml(item.due_hint) : "截止：未说明";
+              } else if (key === "prequestion") {
+                subHtml = '<span class="tag">' + escapeHtml(BASIS_LABELS[item.basis] || item.basis) + "</span>";
+              }
+            }
+            return '<div class="note-item"><div class="note-main"><span class="tag">' + escapeHtml(item.id) + "</span>" +
+                   mainHtml + '</div>' + (subHtml ? '<div class="note-sub">' + subHtml + "</div>" : "") +
+                   '<div class="evidence">原文依据 [' + escapeHtml(item.start_ts) + "–" + escapeHtml(item.end_ts) + "s]：" +
+                   renderHighlighted(item.evidence) + "</div></div>";
+          }).join("") : '<div class="empty">无条目</div>';
+          return '<div class="cat-block"><h3 class="cat-title">' + escapeHtml(title) + "</h3>" + body + "</div>";
+        }).join("");
+      }
+
+      document.getElementById("btnDisplay").addEventListener("click", function () {
+        showDisplay = true;
+        this.classList.add("active");
+        document.getElementById("btnRaw").classList.remove("active");
+        render();
+      });
+      document.getElementById("btnRaw").addEventListener("click", function () {
+        showDisplay = false;
+        this.classList.add("active");
+        document.getElementById("btnDisplay").classList.remove("active");
+        render();
+      });
+      document.getElementById("fileInput").addEventListener("change", function (ev) {
+        const file = ev.target.files && ev.target.files[0];
+        if (!file) return;
+        file.text().then(function (txt) {
+          currentView = JSON.parse(txt);
+          render();
+        }).catch(function (err) {
+          alert("解析 JSON 失败: " + err.message);
+        });
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>

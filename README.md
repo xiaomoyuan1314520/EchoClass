@@ -107,8 +107,10 @@ ECHOCLASS_PROFILE=dev python scripts/smoke_live.py --live
 - `contracts/notes.schema.json` → 实时窗口页，对应 `Notes`；五组 sections 固定顺序为 `key_points` / `definitions` / `emphasis` / `todos` / `prequestion`。
 - `contracts/rag.schema.json` → 课后追问页，对应 `Rag`。
 - `contracts/cards.schema.json` → 复习卡片页，对应 `Cards`。
-- `contracts/index.d.ts` 由 `node scripts/gen_types.mjs` 从三份 schema 生成；改 schema 后必须重跑并提交。生成器启用 `ignoreMinAndMaxItems`，`maxItems` 只写进 JSDoc，前端不要当作无长度约束使用。
+- `contracts/correction.schema.json` → ASR 纠错旁路，对应 `Correction`。
+- `contracts/index.d.ts` 由 `node scripts/gen_types.mjs` 从四份 schema 生成；改 schema 后必须重跑并提交。生成器启用 `ignoreMinAndMaxItems`，`maxItems` 只写进 JSDoc，前端不要当作无长度约束使用。
 - `WindowResult.banners[].level` 只传语义 token：`degraded` / `error` / `dropped`；前端自行映射样式，不传颜色值或 CSS。
+- 最小静态预览样例：`examples/viewer.html` + `examples/sample_window_view.json`（零构建依赖，浏览器直接打开即可预览 `Service._to_view` 五类笔记、降级横幅与 `原文〔建议：to〕` 纠错高亮，亦可通过文件选择器加载自定义窗口 JSON）。
 
 ## 为什么没有现成方案
 
