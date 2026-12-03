@@ -261,6 +261,70 @@ def test_segment_queue_concurrent_stress() -> None:
     assert len(queue.all()) == 10000
 
 
+def test_adaptive_vad_handles_classroom_background_noise() -> None:
+    import math
+    from app.audio_source import AudioSource, VadConfig
+
+    now = [0.0]
+
+    def clock() -> float:
+        return now[0]
+
+    def tone_pcm(amplitude: int, samples: int = 3200) -> bytes:
+        # 200ms @ 16kHz 16-bit mono
+        raw = bytearray()
+        for i in range(samples):
+            val = int(amplitude * math.sin(2.0 * math.pi * i / 32.0))
+            raw.extend(val.to_bytes(2, "little", signed=True))
+        return bytes(raw)
+
+    # 教室环境持续 500 振幅底噪（远超默认 256 静音阈值），随后说话 4000 振幅，再回到 500 底噪
+    src = AudioSource(
+        clock=clock,
+        vad=VadConfig(min_chunk=0.6, max_chunk=5.0, silence_run=0.4, adaptive=True),
+    )
+    try:
+        chunks = []
+        # 前 0.8s 空调底噪适应期
+        for _ in range(4):
+            chunks.extend(src.push(tone_pcm(500)))
+            now[0] += 0.2
+        # 说话 1.0s (4000 >> 500 * 2.2)
+        for _ in range(5):
+            chunks.extend(src.push(tone_pcm(4000)))
+            now[0] += 0.2
+        # 停顿 0.6s 回到 500 底噪，应触发静音切块（远早于 max_chunk=5.0s）
+        for _ in range(3):
+            chunks.extend(src.push(tone_pcm(500)))
+            now[0] += 0.2
+        assert len(chunks) >= 1, "抗噪自适应 VAD 应在说话后回归教室底噪时触发切块"
+        assert chunks[-1].end_ts - chunks[-1].start_ts < 4.0
+    finally:
+        src.close()
+
+
+def test_custom_vad_fn_overrides_builtin() -> None:
+    from app.audio_source import AudioSource, VadConfig
+
+    now = [0.0]
+    src = AudioSource(
+        clock=lambda: now[0],
+        vad=VadConfig(min_chunk=0.4, max_chunk=6.0, silence_run=0.2),
+        vad_fn=lambda frame: frame[:2] == b"\x00\x00",
+    )
+    try:
+        chunks = []
+        chunks.extend(src.push(b"\x10\x20" * 3200))
+        now[0] += 0.2
+        chunks.extend(src.push(b"\x00\x00" * 3200))
+        now[0] += 0.2
+        chunks.extend(src.push(b"\x00\x00" * 3200))
+        now[0] += 0.2
+        assert len(chunks) == 1
+    finally:
+        src.close()
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

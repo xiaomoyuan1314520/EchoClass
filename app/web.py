@@ -69,7 +69,7 @@ def _endpoint_key_hint(label: str, endpoint: Endpoint) -> str | None:
 
 
 def _default_vad_config() -> VadConfig:
-    return VadConfig(min_chunk=2.0, max_chunk=6.0, silence_run=0.4)
+    return VadConfig(min_chunk=2.0, max_chunk=6.0, silence_run=0.4, adaptive=True)
 
 
 class LessonManager:

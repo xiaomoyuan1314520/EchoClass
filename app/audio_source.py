@@ -6,9 +6,11 @@
 """
 from __future__ import annotations
 
+import math
 import tempfile
 import time
 import wave
+from array import array
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -36,6 +38,10 @@ class VadConfig:
     sample_rate: int = DEFAULT_SAMPLE_RATE
     sample_width: int = DEFAULT_SAMPLE_WIDTH
     channels: int = DEFAULT_CHANNELS
+    adaptive: bool = False
+    noise_margin: float = 2.2
+    max_noise_floor: float = 1800.0
+    noise_alpha: float = 0.12
 
 
 class AudioSource:
@@ -47,16 +53,20 @@ class AudioSource:
     def __init__(self, *, clock: Callable[[], float] = time.monotonic,
                  vad: VadConfig | None = None,
                  fallback_chunk: float = 5.0,
-                 speaker: str = "") -> None:
+                 speaker: str = "",
+                 vad_fn: Callable[[bytes], bool] | None = None) -> None:
         self._clock = clock
         self._vad = vad
         self._fallback_chunk = fallback_chunk
         self._speaker = speaker
+        self._vad_fn = vad_fn
         self._origin: float | None = None
         self._buffer = bytearray()
         self._chunk_start: float | None = None
         self._silence_start: float | None = None
         self._seq = 0
+        self._noise_floor: float | None = None
+        self._frames_seen = 0
         self._tmp = tempfile.TemporaryDirectory(prefix="echoclass_pcm_")
         self._dir = Path(self._tmp.name)
         self._sample_rate = vad.sample_rate if vad else DEFAULT_SAMPLE_RATE
@@ -79,16 +89,43 @@ class AudioSource:
             return 0.0
         return (len(frame) / unit) / self._sample_rate
 
+    @staticmethod
+    def _frame_rms(frame: bytes) -> float:
+        usable = len(frame) - (len(frame) % 2)
+        if usable <= 0:
+            return 0.0
+        samples = array("h")
+        samples.frombytes(frame[:usable])
+        total = sum(s * s for s in samples)
+        return math.sqrt(total / len(samples))
+
     def _is_silence(self, frame: bytes) -> bool:
         if not frame:
             return True
+        if self._vad_fn is not None:
+            return bool(self._vad_fn(frame))
         if self._vad is None or self._sample_width != 2:
             return not any(frame)
-        peak = 0
-        for i in range(0, len(frame) - 1, 2):
-            sample = int.from_bytes(frame[i:i + 2], "little", signed=True)
-            peak = max(peak, abs(sample))
-        return peak <= self._vad.silence_threshold
+        if not self._vad.adaptive:
+            peak = 0
+            for i in range(0, len(frame) - 1, 2):
+                sample = int.from_bytes(frame[i:i + 2], "little", signed=True)
+                peak = max(peak, abs(sample))
+            return peak <= self._vad.silence_threshold
+
+        rms = self._frame_rms(frame)
+        self._frames_seen += 1
+        alpha = self._vad.noise_alpha
+        cap = self._vad.max_noise_floor
+        if self._noise_floor is None:
+            self._noise_floor = min(rms, cap)
+            return True
+        threshold = max(float(self._vad.silence_threshold), self._noise_floor * self._vad.noise_margin)
+        is_silent = rms <= threshold
+        if is_silent or self._frames_seen <= 5:
+            target = min(rms, cap)
+            self._noise_floor = min(cap, (1.0 - alpha) * self._noise_floor + alpha * target)
+        return is_silent
 
     def push(self, frame: bytes, *, is_silence: bool | None = None) -> list[AudioChunk]:
         if not frame:
