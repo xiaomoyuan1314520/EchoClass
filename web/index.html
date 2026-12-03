@@ -81,11 +81,8 @@
       <button type="button" role="tab" class="tab-btn active" data-tab="live" aria-selected="true">
         1. 课中实时字幕与笔记
       </button>
-      <button type="button" role="tab" class="tab-btn" data-tab="rag" aria-selected="false">
-        2. 课后追问 (RAG)
-      </button>
       <button type="button" role="tab" class="tab-btn" data-tab="cards" aria-selected="false">
-        3. 复习卡片与 Anki 导出
+        2. 复习卡片与 Anki 导出
       </button>
     </nav>
 
@@ -131,27 +128,7 @@
       </div>
     </section>
 
-    <!-- Tab 2: 课后追问 RAG -->
-    <section id="tab-rag" class="tab-panel">
-      <div class="panel rag-panel">
-        <div class="panel-head">
-          <h2>基于本课纠错后转写切片与笔记追问</h2>
-          <div class="panel-tools">
-            <span class="meta-hint">所有回答严格溯源课堂时间段，点击引用可回跳字幕</span>
-            <button type="button" id="btnClearQa" class="btn-outline">清空问答</button>
-          </div>
-        </div>
-        <form id="ragForm" class="rag-form">
-          <input id="ragInput" type="text" placeholder="例如：系数 a 对开口方向有什么影响？这节课作业是什么？" required maxlength="400" />
-          <button type="submit" id="btnAsk" class="btn-primary">发送追问</button>
-        </form>
-        <div id="ragHistory" class="rag-history">
-          <div class="empty-state">还没有课后追问记录，输入问题开始提问吧。</div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Tab 3: 复习卡片 & Anki -->
+    <!-- Tab 2: 复习卡片 & Anki -->
     <section id="tab-cards" class="tab-panel">
       <div class="panel cards-panel">
         <div class="panel-head">

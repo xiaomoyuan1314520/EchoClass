@@ -264,6 +264,7 @@ function jumpToSubtitle(startTs, endTs) {
 
 function renderRagHistory() {
   const el = $("ragHistory");
+  if (!el) return;
   if (!state.qaHistory.length) {
     el.innerHTML = '<div class="empty-state">还没有课后追问记录，输入问题开始提问吧。</div>';
     return;
@@ -470,7 +471,7 @@ function updateControlButtons() {
   $("btnStopLesson").disabled = !isLive;
   $("btnDeleteLesson").disabled = !hasLesson;
   $("btnReconstruct").disabled = !hasLesson;
-  $("btnClearQa").disabled = !hasLesson;
+  if ($("btnClearQa")) $("btnClearQa").disabled = !hasLesson;
   $("btnStartMic").textContent = isRecording ? "暂停麦克风" : "开始上课（麦克风）";
 }
 
@@ -681,7 +682,7 @@ function bindEvents() {
     const lid = state.currentLessonId;
     if (!lid) return;
     const title = state.currentLesson ? state.currentLesson.title : lid;
-    if (!confirm(`确定删除课程「${title}」的全部字幕、笔记、追问记录和卡片吗？此操作不可恢复。`)) return;
+    if (!confirm(`确定删除课程「${title}」的全部字幕、笔记和复习卡片吗？此操作不可恢复。`)) return;
     stopAudioCapture();
     if (state.cardPollTimer) { clearInterval(state.cardPollTimer); state.cardPollTimer = null; }
     await apiJson(`/api/lessons/${lid}`, { method: "DELETE" });
@@ -689,14 +690,16 @@ function bindEvents() {
     await refreshLessons();
   });
 
-  $("btnClearQa").addEventListener("click", async () => {
-    const lid = state.currentLessonId;
-    if (!lid) return;
-    if (!confirm("确定清空本课的全部课后追问历史记录吗？")) return;
-    await apiJson(`/api/lessons/${lid}/qa`, { method: "DELETE" });
-    state.qaHistory = [];
-    renderRagHistory();
-  });
+  if ($("btnClearQa")) {
+    $("btnClearQa").addEventListener("click", async () => {
+      const lid = state.currentLessonId;
+      if (!lid) return;
+      if (!confirm("确定清空本课的全部课后追问历史记录吗？")) return;
+      await apiJson(`/api/lessons/${lid}/qa`, { method: "DELETE" });
+      state.qaHistory = [];
+      renderRagHistory();
+    });
+  }
 
   $("btnReconstruct").addEventListener("click", async () => {
     const lid = state.currentLessonId;
@@ -773,7 +776,7 @@ function bindEvents() {
       return;
     }
     const followBtn = ev.target.closest("[data-followup]");
-    if (followBtn) {
+    if (followBtn && $("ragInput")) {
       $("ragInput").value = followBtn.dataset.followup;
       $("ragInput").focus();
       return;
@@ -791,29 +794,31 @@ function bindEvents() {
     }
   });
 
-  $("ragForm").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    if (!state.currentLessonId) return alert("请先选择或创建课程");
-    const q = $("ragInput").value.trim();
-    if (!q) return;
-    const btn = $("btnAsk");
-    btn.disabled = true;
-    btn.textContent = "检索思考中…";
-    try {
-      const entry = await apiJson(`/api/lessons/${state.currentLessonId}/ask`, {
-        method: "POST",
-        body: JSON.stringify({ question: q }),
-      });
-      state.qaHistory.push(entry);
-      $("ragInput").value = "";
-      renderRagHistory();
-    } catch (err) {
-      alert(`追问失败：${err.message}`);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "发送追问";
-    }
-  });
+  if ($("ragForm")) {
+    $("ragForm").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      if (!state.currentLessonId) return alert("请先选择或创建课程");
+      const q = $("ragInput").value.trim();
+      if (!q) return;
+      const btn = $("btnAsk");
+      btn.disabled = true;
+      btn.textContent = "检索思考中…";
+      try {
+        const entry = await apiJson(`/api/lessons/${state.currentLessonId}/ask`, {
+          method: "POST",
+          body: JSON.stringify({ question: q }),
+        });
+        state.qaHistory.push(entry);
+        $("ragInput").value = "";
+        renderRagHistory();
+      } catch (err) {
+        alert(`追问失败：${err.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "发送追问";
+      }
+    });
+  }
 
   $("cardDiffFilter").addEventListener("click", (ev) => {
     const btn = ev.target.closest("button[data-diff]");
