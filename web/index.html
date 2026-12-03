@@ -28,6 +28,7 @@
         <label for="lessonSelect">当前课程：</label>
         <select id="lessonSelect" aria-label="选择课程"></select>
         <button type="button" id="btnToggleNew" class="btn-outline">+ 新建课程</button>
+        <button type="button" id="btnDeleteLesson" class="btn-outline btn-danger-outline" disabled>删除课程</button>
       </div>
 
       <div class="session-actions">
@@ -118,6 +119,7 @@
                 <button type="button" data-filter="important">重点 + 必考</button>
                 <button type="button" data-filter="todos">只看作业</button>
               </div>
+              <button type="button" id="btnReconstruct" class="btn-outline" title="依据已转写字幕补全或重跑结构化笔记">整理笔记</button>
             </div>
           </div>
           <div id="notesScroll" class="scroll-area">
@@ -134,7 +136,10 @@
       <div class="panel rag-panel">
         <div class="panel-head">
           <h2>基于本课纠错后转写切片与笔记追问</h2>
-          <span class="meta-hint">所有回答严格溯源课堂时间段，点击引用可回跳字幕</span>
+          <div class="panel-tools">
+            <span class="meta-hint">所有回答严格溯源课堂时间段，点击引用可回跳字幕</span>
+            <button type="button" id="btnClearQa" class="btn-outline">清空问答</button>
+          </div>
         </div>
         <form id="ragForm" class="rag-form">
           <input id="ragInput" type="text" placeholder="例如：系数 a 对开口方向有什么影响？这节课作业是什么？" required maxlength="400" />

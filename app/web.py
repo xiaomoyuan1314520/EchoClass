@@ -24,6 +24,7 @@ from . import anki, pipeline
 from .audio_source import AudioSource, VadConfig
 from .client import OpenAIClient, build_clients
 from .metrics import MetricsRecorder
+from .scheduler import WINDOW_CHAR_BUDGET, WINDOW_SECONDS
 from .settings import Endpoint, Settings
 from .store import LessonStore
 
@@ -69,7 +70,7 @@ def _endpoint_key_hint(label: str, endpoint: Endpoint) -> str | None:
 
 
 def _default_vad_config() -> VadConfig:
-    return VadConfig(min_chunk=2.5, max_chunk=8.0, silence_run=0.65, adaptive=True)
+    return VadConfig(min_chunk=1.2, max_chunk=4.5, silence_run=0.45, adaptive=True)
 
 
 class LessonManager:
@@ -112,6 +113,9 @@ class LessonManager:
         def on_view(view: dict) -> None:
             self._handle_window_view(lesson_id, view)
 
+        def on_segment(seg: Any) -> None:
+            self._handle_segment(lesson_id, seg)
+
         source = AudioSource(speaker="", vad=_default_vad_config())
         if self._service_factory is not None:
             return self._service_factory(
@@ -120,6 +124,7 @@ class LessonManager:
                 asr_client=self._asr_client,
                 source=source,
                 push_callback=on_view,
+                segment_callback=on_segment,
                 enable_correction=enable_correction,
                 glossary=glossary,
             )
@@ -129,9 +134,19 @@ class LessonManager:
             asr_client=self._asr_client,
             source=source,
             push_callback=on_view,
+            segment_callback=on_segment,
             enable_correction=enable_correction,
             glossary=glossary,
         )
+
+    def _handle_segment(self, lesson_id: str, seg: Any) -> None:
+        self._store.upsert_segments(lesson_id, [seg])
+        seg_dict = asdict(seg) if not isinstance(seg, dict) else dict(seg)
+        self._broadcast(lesson_id, {
+            "type": "segment",
+            "lesson_id": lesson_id,
+            "segment": seg_dict,
+        })
 
     def _handle_window_view(self, lesson_id: str, view: dict) -> None:
         self._store.append_window_view(lesson_id, view)
@@ -202,6 +217,8 @@ class LessonManager:
             raise KeyError(lesson_id)
         with self._lock:
             svc = self._active_service if self._active_lesson_id == lesson_id else None
+        if svc is None and lesson.get("status") == "ended":
+            return lesson
         if svc is not None:
             svc.stop(flush=True)
             if hasattr(svc, "segments"):
@@ -218,6 +235,29 @@ class LessonManager:
         assert updated is not None
         self._broadcast(lesson_id, {"type": "status", "lesson_id": lesson_id, "status": "ended"})
         return updated
+
+    def delete_lesson(self, lesson_id: str) -> bool:
+        lesson = self._store.get_lesson(lesson_id)
+        if lesson is None:
+            raise KeyError(lesson_id)
+        with self._lock:
+            svc = self._active_service if self._active_lesson_id == lesson_id else None
+            if self._active_lesson_id == lesson_id:
+                self._active_lesson_id = None
+                self._active_service = None
+            self._card_jobs.pop(lesson_id, None)
+            self._subscribers.pop(lesson_id, None)
+        if svc is not None:
+            try:
+                svc.stop(timeout=2.0, flush=False)
+            except Exception:  # noqa: BLE001
+                pass
+        return self._store.delete_lesson(lesson_id)
+
+    def clear_qa_history(self, lesson_id: str) -> int:
+        if self._store.get_lesson(lesson_id) is None:
+            raise KeyError(lesson_id)
+        return self._store.clear_qa_history(lesson_id)
 
     def feed_pcm(self, lesson_id: str, frame: bytes) -> bool:
         if not frame:
@@ -291,8 +331,107 @@ class LessonManager:
         entry["warnings"] = result.report.warning_summary()
         return entry
 
-    def _run_cards_job(self, lesson_id: str, notes: dict) -> None:
+    def reconstruct_lesson(self, lesson_id: str) -> dict:
+        """对整课已转写片段按窗口预算离线补做结构化笔记重构。"""
+        lesson = self._store.get_lesson(lesson_id)
+        if lesson is None:
+            raise KeyError(lesson_id)
+        self.sync_live_segments(lesson_id)
+        segs = self._store.get_segments(lesson_id)
+        if not segs:
+            return {"ok": False, "windows_added": 0, "message": "本课尚无转写片段，无法整理笔记。"}
+
+        batches: list[list[dict]] = []
+        cur: list[dict] = []
+        cur_chars = 0
+        cur_start: float | None = None
+        for seg in segs:
+            txt = str(seg.get("raw_text") or seg.get("text") or "").strip()
+            if not txt:
+                continue
+            s_ts = float(seg["start_ts"])
+            e_ts = float(seg["end_ts"])
+            if cur and (cur_chars + len(txt) > WINDOW_CHAR_BUDGET or (e_ts - (cur_start or s_ts)) > WINDOW_SECONDS):
+                batches.append(cur)
+                cur = []
+                cur_chars = 0
+                cur_start = None
+            if cur_start is None:
+                cur_start = s_ts
+            cur.append(seg)
+            cur_chars += len(txt)
+        if cur:
+            batches.append(cur)
+
+        added = 0
+        last_message: str | None = None
+        for batch in batches:
+            w_start = min(float(s["start_ts"]) for s in batch)
+            w_end = max(float(s["end_ts"]) for s in batch)
+            payload_segs = [
+                {
+                    "start_ts": float(s["start_ts"]),
+                    "end_ts": float(s["end_ts"]),
+                    "speaker": str(s.get("speaker") or ""),
+                    "text": str(s.get("raw_text") or s.get("text") or ""),
+                }
+                for s in batch
+            ]
+            res = pipeline.recon_window(self._llm_client, w_start, w_end, payload_segs)
+            if res.ok and res.data is not None:
+                view = {
+                    "window_start": w_start,
+                    "window_end": w_end,
+                    "seq_range": [int(batch[0]["seq"]), int(batch[-1]["seq"])],
+                    "data": res.data,
+                    "banners": [],
+                }
+                self._store.append_window_view(lesson_id, view)
+                self._broadcast(lesson_id, {"type": "window", "lesson_id": lesson_id, "view": view})
+                added += 1
+            else:
+                last_message = res.message
+        if added > 0:
+            return {"ok": True, "windows_added": added, "message": f"已整理 {added} 个窗口笔记"}
+        return {"ok": False, "windows_added": 0, "message": last_message or "笔记整理未通过校验，请重试。"}
+
+    def _run_cards_job(self, lesson_id: str, notes: dict, *, auto_reconstruct: bool = False) -> None:
         try:
+            if auto_reconstruct:
+                with self._lock:
+                    self._card_jobs[lesson_id] = {
+                        "status": "running",
+                        "ok": None,
+                        "message": "当前暂无结构化笔记，正在先整理课堂笔记再生成复习卡片…",
+                        "updated_at": time.time(),
+                    }
+                self.reconstruct_lesson(lesson_id)
+                notes = self._store.get_merged_notes(lesson_id)
+
+            has_notes = any(
+                bool(notes.get(cat))
+                for cat in ("key_points", "definitions", "emphasis", "todos")
+            )
+            if not has_notes:
+                msg = "整理本课笔记后仍无有效知识点条目，无法生成复习卡片（可尝试切换更高精度模型后重试）。"
+                self._store.save_cards(lesson_id, False, None, msg)
+                with self._lock:
+                    self._card_jobs[lesson_id] = {
+                        "status": "error",
+                        "ok": False,
+                        "reason": "invalid",
+                        "message": msg,
+                        "updated_at": time.time(),
+                    }
+                return
+
+            with self._lock:
+                self._card_jobs[lesson_id] = {
+                    "status": "running",
+                    "ok": None,
+                    "message": "正在分批生成复习卡片（7B 模型约需 60~90 秒）…",
+                    "updated_at": time.time(),
+                }
             result = pipeline.build_cards(self._llm_client, notes)
             msg = result.message
             if result.report.warnings:
@@ -328,28 +467,34 @@ class LessonManager:
         with self._lock:
             existing = self._card_jobs.get(lesson_id)
             if existing and existing.get("status") == "running":
-                return dict(existing)
+                return self.get_cards_state(lesson_id)
         notes = self._store.get_merged_notes(lesson_id)
         has_notes = any(
             bool(notes.get(cat))
             for cat in ("key_points", "definitions", "emphasis", "todos")
         )
+        need_reconstruct = False
         if not has_notes:
-            msg = "本课尚无足够笔记条目，无法生成复习卡片。"
-            self._store.save_cards(lesson_id, False, None, msg)
-            job = {"status": "error", "ok": False, "reason": "invalid", "message": msg, "updated_at": time.time()}
-            with self._lock:
-                self._card_jobs[lesson_id] = job
-            return dict(job)
+            self.sync_live_segments(lesson_id)
+            if not self._store.get_segments(lesson_id):
+                msg = "本课尚无转写片段和笔记，请先录音或导入 WAV 后再生成复习卡片。"
+                self._store.save_cards(lesson_id, False, None, msg)
+                job = {"status": "error", "ok": False, "reason": "invalid", "message": msg, "updated_at": time.time()}
+                with self._lock:
+                    self._card_jobs[lesson_id] = job
+                return self.get_cards_state(lesson_id)
+            need_reconstruct = True
 
+        init_msg = "正在先整理本课笔记，随后生成复习卡片…" if need_reconstruct else "正在生成复习卡片…"
         with self._lock:
-            self._card_jobs[lesson_id] = {"status": "running", "ok": None, "message": "正在生成复习卡片…", "updated_at": time.time()}
+            self._card_jobs[lesson_id] = {"status": "running", "ok": None, "message": init_msg, "updated_at": time.time()}
         if blocking:
-            self._run_cards_job(lesson_id, notes)
+            self._run_cards_job(lesson_id, notes, auto_reconstruct=need_reconstruct)
             return self.get_cards_state(lesson_id)
         thread = threading.Thread(
             target=self._run_cards_job,
             args=(lesson_id, notes),
+            kwargs={"auto_reconstruct": need_reconstruct},
             name=f"echoclass-cards-{lesson_id}",
             daemon=True,
         )
@@ -468,6 +613,29 @@ def create_app(
         except KeyError:
             raise HTTPException(status_code=404, detail="课程不存在") from None
         return {"lesson": lesson}
+
+    @api.delete("/api/lessons/{lesson_id}")
+    def delete_lesson(lesson_id: str) -> dict:
+        try:
+            deleted = manager.delete_lesson(lesson_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="课程不存在") from None
+        return {"deleted": deleted, "lesson_id": lesson_id}
+
+    @api.delete("/api/lessons/{lesson_id}/qa")
+    def clear_qa(lesson_id: str) -> dict:
+        try:
+            removed = manager.clear_qa_history(lesson_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="课程不存在") from None
+        return {"cleared": removed, "lesson_id": lesson_id}
+
+    @api.post("/api/lessons/{lesson_id}/reconstruct")
+    def reconstruct_lesson(lesson_id: str) -> dict:
+        try:
+            return manager.reconstruct_lesson(lesson_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="课程不存在") from None
 
     @api.post("/api/lessons/{lesson_id}/ask")
     def ask_question(lesson_id: str, body: AskQuestionRequest) -> dict:

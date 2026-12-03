@@ -306,10 +306,14 @@ function renderCards() {
   const statusEl = $("cardsStatus");
   const gridEl = $("cardsGrid");
   const exportBtn = $("btnExportAnki");
+  const genBtn = $("btnGenCards");
   if (!st) {
+    statusEl.className = "cards-status";
     statusEl.textContent = "";
     gridEl.innerHTML = '<div class="empty-state">请先选择或录制一节课程。</div>';
     exportBtn.disabled = true;
+    genBtn.disabled = false;
+    genBtn.textContent = "生成复习卡片";
     return;
   }
   const job = st.job || {};
@@ -319,14 +323,24 @@ function renderCards() {
   exportBtn.disabled = cards.length === 0;
 
   if (job.status === "running") {
-    statusEl.textContent = "正在分批生成复习卡片（7B 模型约需 60~90 秒，请稍候）…";
-  } else if (job.message) {
-    statusEl.textContent = job.message;
-  } else if (cards.length) {
-    const cov = data.coverage || {};
-    statusEl.textContent = `已生成 ${cards.length} 张卡片` + (cov.shortfall_reason ? `（提示：${cov.shortfall_reason}）` : "");
+    statusEl.className = "cards-status status-running";
+    statusEl.textContent = job.message || "正在分批生成复习卡片（7B 模型约需 60~90 秒，请稍候）…";
+    genBtn.disabled = true;
+    genBtn.textContent = "生成中…";
   } else {
-    statusEl.textContent = "";
+    genBtn.disabled = false;
+    genBtn.textContent = "生成复习卡片";
+    if (job.status === "error") {
+      statusEl.className = "cards-status status-error";
+      statusEl.textContent = job.message || "卡片生成未通过校验。";
+    } else if (cards.length) {
+      const cov = data.coverage || {};
+      statusEl.className = "cards-status status-done";
+      statusEl.textContent = `已生成 ${cards.length} 张卡片` + (cov.shortfall_reason ? `（提示：${cov.shortfall_reason}）` : "");
+    } else {
+      statusEl.className = "cards-status";
+      statusEl.textContent = job.message || "";
+    }
   }
 
   const filtered = state.cardDiff === "all" ? cards : cards.filter((c) => c.difficulty === state.cardDiff);
@@ -389,6 +403,18 @@ async function refreshLessons(selectId = null) {
   if (!state.lessons.length) {
     select.innerHTML = '<option value="">暂无课程（请新建）</option>';
     state.currentLessonId = null;
+    state.currentLesson = null;
+    state.windowViews = [];
+    state.mergedNotes = null;
+    state.segmentsBySeq.clear();
+    state.qaHistory = [];
+    state.cardsState = null;
+    if (state.streamWs) { state.streamWs.close(); state.streamWs = null; }
+    renderBanners();
+    renderSubtitles();
+    renderNotes();
+    renderRagHistory();
+    renderCards();
     updateControlButtons();
     return;
   }
@@ -438,9 +464,13 @@ async function loadLessonDetail(lessonId) {
 }
 
 function updateControlButtons() {
+  const hasLesson = Boolean(state.currentLessonId);
   const isLive = state.currentLesson && state.currentLesson.status === "live";
   const isRecording = Boolean(state.audioWs && state.audioWs.readyState === WebSocket.OPEN);
   $("btnStopLesson").disabled = !isLive;
+  $("btnDeleteLesson").disabled = !hasLesson;
+  $("btnReconstruct").disabled = !hasLesson;
+  $("btnClearQa").disabled = !hasLesson;
   $("btnStartMic").textContent = isRecording ? "暂停麦克风" : "开始上课（麦克风）";
 }
 
@@ -465,6 +495,9 @@ function connectStreamWs(lessonId) {
       renderBanners();
       renderSubtitles();
       renderNotes();
+    } else if (msg.type === "segment" && msg.segment) {
+      state.segmentsBySeq.set(msg.segment.seq, msg.segment);
+      renderSubtitles();
     } else if (msg.type === "window") {
       state.windowViews.push(msg.view);
       mergeViewSegments([msg.view]);
@@ -609,6 +642,9 @@ function startCardPolling(lessonId) {
       if (!res.job || res.job.status !== "running") {
         clearInterval(state.cardPollTimer);
         state.cardPollTimer = null;
+        if (state.currentLessonId === lessonId && res.job && res.job.status === "done") {
+          loadLessonDetail(lessonId).catch(() => {});
+        }
       }
     } catch {
       clearInterval(state.cardPollTimer);
@@ -639,6 +675,45 @@ function bindEvents() {
 
   $("lessonSelect").addEventListener("change", (ev) => {
     if (ev.target.value) loadLessonDetail(ev.target.value);
+  });
+
+  $("btnDeleteLesson").addEventListener("click", async () => {
+    const lid = state.currentLessonId;
+    if (!lid) return;
+    const title = state.currentLesson ? state.currentLesson.title : lid;
+    if (!confirm(`确定删除课程「${title}」的全部字幕、笔记、追问记录和卡片吗？此操作不可恢复。`)) return;
+    stopAudioCapture();
+    if (state.cardPollTimer) { clearInterval(state.cardPollTimer); state.cardPollTimer = null; }
+    await apiJson(`/api/lessons/${lid}`, { method: "DELETE" });
+    state.currentLessonId = null;
+    await refreshLessons();
+  });
+
+  $("btnClearQa").addEventListener("click", async () => {
+    const lid = state.currentLessonId;
+    if (!lid) return;
+    if (!confirm("确定清空本课的全部课后追问历史记录吗？")) return;
+    await apiJson(`/api/lessons/${lid}/qa`, { method: "DELETE" });
+    state.qaHistory = [];
+    renderRagHistory();
+  });
+
+  $("btnReconstruct").addEventListener("click", async () => {
+    const lid = state.currentLessonId;
+    if (!lid) return;
+    const btn = $("btnReconstruct");
+    btn.disabled = true;
+    btn.textContent = "整理中…";
+    try {
+      const res = await apiJson(`/api/lessons/${lid}/reconstruct`, { method: "POST" });
+      await loadLessonDetail(lid);
+      if (!res.ok) alert(res.message || "笔记整理失败");
+    } catch (err) {
+      alert(`整理笔记失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "整理笔记";
+    }
   });
 
   $("btnStartMic").addEventListener("click", () => {

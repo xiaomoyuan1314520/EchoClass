@@ -122,8 +122,8 @@ def build_lesson_slices(
     segments: Iterable[Segment | dict],
     *,
     merge_short: bool = False,
-    min_chars: int = 8,
-    max_gap: float = 2.0,
+    min_chars: int = 12,
+    max_gap: float = 1.5,
 ) -> list[dict]:
     """将整课片段转换为供课后 RAG 使用的有序切片（只用有锚纠错后 text）。
 
@@ -498,3 +498,15 @@ class LessonStore:
             "message": row["message"],
             "updated_at": row["updated_at"],
         }
+
+    def clear_qa_history(self, lesson_id: str) -> int:
+        """清空单节课的课后追问历史，返回删除条数。"""
+        with self._lock, closing(self._connect()) as conn, conn:
+            cur = conn.execute("DELETE FROM qa_history WHERE lesson_id = ?", (lesson_id,))
+            return int(cur.rowcount or 0)
+
+    def delete_lesson(self, lesson_id: str) -> bool:
+        """删除课程及其关联窗口、转写片段、问答与卡片缓存。"""
+        with self._lock, closing(self._connect()) as conn, conn:
+            cur = conn.execute("DELETE FROM lessons WHERE lesson_id = ?", (lesson_id,))
+            return bool(cur.rowcount and cur.rowcount > 0)

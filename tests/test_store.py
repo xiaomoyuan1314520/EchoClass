@@ -135,6 +135,24 @@ def test_build_lesson_slices_merges_short_tail_fragments() -> None:
     assert slices[1]["id"] == "S2" and slices[1]["text"] == "好了。"
 
 
+def test_delete_lesson_and_clear_qa_cascade() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = LessonStore(Path(tmp) / "del.db")
+        l1 = store.create_lesson("待删课程")
+        lid = l1["lesson_id"]
+        store.upsert_segments(lid, [Segment(seq=1, chunk_id="c1", start_ts=0.0, end_ts=4.0, speaker="", text="测试段落", fingerprint="测试段落")])
+        store.append_qa(lid, "问题1", True, {"answer": "ok"}, None)
+        store.save_cards(lid, True, {"card_count": 1, "cards": []}, None)
+
+        assert store.clear_qa_history(lid) == 1
+        assert store.get_qa_history(lid) == []
+        assert store.delete_lesson(lid) is True
+        assert store.delete_lesson(lid) is False
+        assert store.get_lesson(lid) is None
+        assert store.get_segments(lid) == []
+        assert store.get_cards(lid) is None
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

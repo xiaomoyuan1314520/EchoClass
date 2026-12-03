@@ -246,6 +246,26 @@ def test_mixed_profile_loads_and_degrades_without_llm_key() -> None:
             os.environ["DASHSCOPE_API_KEY"] = prev
 
 
+def test_segment_callback_emits_before_window_and_stop_flush_safe() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        seen_segments: list[int] = []
+        service = build_service(
+            make_settings(),
+            llm_client=StubClient(),
+            asr_client=StubClient(),
+            source=OneChunkSource(directory),
+            segment_callback=lambda seg: seen_segments.append(seg.seq),
+        )
+        service.start()
+        service.feed_pcm(b"pcm")
+        deadline = time.time() + 2.0
+        while not seen_segments and time.time() < deadline:
+            time.sleep(0.03)
+        assert seen_segments == [1]
+        service.stop(timeout=3, flush=True)
+        assert service.delivered and service.delivered[0]["seq_range"] == (1, 1)
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

@@ -18,6 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
+import jieba
 from jsonschema import Draft7Validator
 from pypinyin import Style, pinyin
 
@@ -323,9 +324,21 @@ def validate_notes(raw_input: str, obj: Any) -> Report:
 
 # ---------------------------------------------------------------- 用途二
 WEAK_WORDS = ("可能", "大概", "一般来说", "可以理解为", "应该是")
+# (回答中出现的示例短语, 必须在 slices 中存在的对应关键词)
+_RAG_PROMPT_EXAMPLE_GUARDS = (
+    ("课本第四十二页", "四十二页"),
+    ("二次函数顶点式", "顶点式"),
+    ("a的符号与开口方向", "开口方向"),
+)
+_RAG_STOPWORDS = frozenset({
+    "什么", "怎么", "怎样", "如何", "为什么", "为啥", "哪个", "哪些", "多少", "哪里",
+    "这节课", "本节课", "课堂", "老师", "教师", "同学", "请问", "告诉", "解释", "意思",
+    "内容", "讲了", "讲到", "提到", "说过", "有没有", "是否", "是不是", "一下", "刚才",
+})
 
 
-def validate_rag(slices_text: str, obj: Any, raw_output: str | None = None) -> Report:
+def validate_rag(slices_text: str, obj: Any, raw_output: str | None = None,
+                 *, question: str | None = None) -> Report:
     rep = Report()
     _check_schema("rag", obj, rep)
     if raw_output is not None and not is_pure_json(raw_output):
@@ -402,6 +415,35 @@ def validate_rag(slices_text: str, obj: Any, raw_output: str | None = None) -> R
                       "not_covered_missing_head")
         if obj.get("missing") in (None, ""):
             rep.error("G7", "not_covered 必须给出 missing", "not_covered_missing_field")
+
+    # 防止 7B 照抄 prompts/02 示例 B 内容（切片未出现时绝不能出现示例专属短语）
+    slices_norm = norm(slices_text)
+    if slices_norm:
+        followups_text = " ".join(str(x) for x in (obj.get("followups") or []))
+        out_norm = norm(f"{answer} {followups_text}")
+        for marker, required_anchor in _RAG_PROMPT_EXAMPLE_GUARDS:
+            if marker in out_norm and required_anchor not in slices_norm:
+                rep.error(
+                    "G1",
+                    f"回答照抄了系统提示词中的示例内容「{marker}」，但本课 SLICES 中并未出现该内容；"
+                    "请完全忽略提示词示例，仅依据本次 SLICES 里的真实录音内容作答",
+                    "prompt_example_leak",
+                )
+                break
+
+        if status == "not_covered" and question:
+            q_tokens = [
+                tok for tok in jieba.lcut(question)
+                if len(tok) >= 2 and CJK.search(tok) and tok not in _RAG_STOPWORDS
+            ]
+            hits = [tok for tok in q_tokens if tok in slices_norm]
+            if hits:
+                rep.error(
+                    "G7",
+                    f"SLICES 中明确出现了问题关键词「{hits[0]}」，不得直接判为 not_covered；"
+                    "请仔细阅读 SLICES 原文并改用 status='answered' 或 'partial' 并给出逐字 quote 引用",
+                    "not_covered_contradicts_slices",
+                )
 
     if directs:
         if len(directs) != 1:

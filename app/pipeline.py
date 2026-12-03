@@ -150,6 +150,37 @@ def correct_window(client: OpenAIClient, segments: Iterable[object], *,
                     budget_sec=budget_sec, stop_event=stop_event)
 
 
+def _normalize_rag(data: dict, slices: list[dict]) -> tuple[dict, bool, bool]:
+    """仅根据真实匹配到的切片起止秒数确定性重算 citations[].time_label，不改文本与时间戳。"""
+    if not isinstance(data, dict):
+        return data, False, False
+    citations = data.get("citations")
+    if not isinstance(citations, list) or not citations:
+        return data, False, False
+    slice_map = {
+        str(item["id"]): (float(item["start_ts"]), float(item["end_ts"]))
+        for item in slices
+        if isinstance(item, dict) and "id" in item and "start_ts" in item and "end_ts" in item
+    }
+    changed = False
+    for cite in citations:
+        if not isinstance(cite, dict):
+            continue
+        sid = str(cite.get("slice_id", ""))
+        if sid not in slice_map:
+            continue
+        s_ts, e_ts = slice_map[sid]
+        c_start, c_end = cite.get("start_ts"), cite.get("end_ts")
+        if not isinstance(c_start, (int, float)) or not isinstance(c_end, (int, float)):
+            continue
+        if abs(float(c_start) - s_ts) <= 1e-6 and abs(float(c_end) - e_ts) <= 1e-6:
+            expected = f"{validators.hhmmss(s_ts)}~{validators.hhmmss(e_ts)}"
+            if cite.get("time_label") != expected:
+                cite["time_label"] = expected
+                changed = True
+    return data, changed, False
+
+
 def answer_question(client: OpenAIClient, question: str, notes: dict,
                     slices: list[dict], max_attempts: int = 2,
                     pretrim: bool = True,
@@ -161,8 +192,9 @@ def answer_question(client: OpenAIClient, question: str, notes: dict,
     raw = compose_rag_input(question, notes, slices)
     slices_text = raw[raw.find("SLICES:"):] if "SLICES:" in raw else ""
     return _attempt(client, load_prompt("rag"), raw,
-                    lambda data: validators.validate_rag(slices_text, data),
+                    lambda data: validators.validate_rag(slices_text, data, question=question),
                     DEFAULT_OPTIONS["rag"], max_attempts,
+                    normalize=lambda data: _normalize_rag(data, slices),
                     budget_sec=budget_sec, stop_event=stop_event)
 
 

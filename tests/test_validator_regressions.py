@@ -107,6 +107,63 @@ def test_r4_allows_verbatim_across_adjacent_segments_but_rejects_edits() -> None
     assert any(e.startswith("[R4]") for e in bad_rep.errors)
 
 
+def test_rag_blocks_prompt_example_leak_and_contradictory_not_covered() -> None:
+    slices_text = (
+        "SLICES:\n"
+        "  [S1] 0.0-4.0 二次函数的对称轴是直线 x 等于负二a分之b。\n"
+        "  [S2] 4.0-9.0 它对应的纵坐标就是函数的极值。\n"
+    )
+    leaked = {
+        "schema_version": "1.0",
+        "status": "not_covered",
+        "answer_type": "meta",
+        "answer": "这节课没讲到。这节课的内容是二次函数顶点式、a 的符号与开口方向，以及课本第四十二页的作业。",
+        "citations": [],
+        "missing": "全篇切片未出现「对称轴」相关内容",
+        "conflict": False,
+        "followups": [],
+    }
+    rep = validators.validate_rag(slices_text, leaked, question="对称轴是什么")
+    codes = {e.split("]")[0].lstrip("[") for e in rep.errors}
+    assert "G1" in codes and "G7" in codes
+    logs = "\n".join(rep.log_summary())
+    assert "prompt_example_leak" in logs
+    assert "not_covered_contradicts_slices" in logs
+    assert "课本第四十二页" not in logs and "对称轴" not in logs
+
+
+def test_normalize_rag_fixes_time_label_only_when_timestamps_match() -> None:
+    from app.pipeline import _normalize_rag
+
+    slices = [{"id": "S2", "start_ts": 4.6, "end_ts": 12.8, "speaker": "", "text": "二a分之b这个是x的坐标，然后它对应的y。"}]
+    obj = {
+        "schema_version": "1.0",
+        "status": "answered",
+        "answer_type": "definition",
+        "answer": "对称轴对应横坐标位置是二a分之b，它对应的纵坐标则是函数极值。",
+        "citations": [{
+            "slice_id": "S2",
+            "start_ts": 4.6,
+            "end_ts": 12.8,
+            "time_label": "00:04:06~00:02:08",
+            "quote": "二a分之b这个是x的坐标",
+            "relation": "direct",
+        }],
+        "missing": None,
+        "conflict": False,
+        "followups": [],
+    }
+    normed, changed, force_retry = _normalize_rag(copy.deepcopy(obj), slices)
+    assert changed is True and force_retry is False
+    assert normed["citations"][0]["time_label"] == "00:00:04~00:00:12"
+
+    # 若模型篡改 start_ts，绝不代改 time_label，留给 G2 拦截
+    tampered = copy.deepcopy(obj)
+    tampered["citations"][0]["start_ts"] = 9.0
+    untouched, changed2, _ = _normalize_rag(tampered, slices)
+    assert changed2 is False and untouched["citations"][0]["time_label"] == "00:04:06~00:02:08"
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

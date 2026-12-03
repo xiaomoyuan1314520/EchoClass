@@ -242,6 +242,96 @@ def test_lesson_lifecycle_ask_cards_and_anki_download() -> None:
             metrics_resp = routes[("GET", "/metrics")]()
             assert metrics_resp.status_code == 200
             assert b"windows_total" in metrics_resp.body
+
+            # 清空问答与删除课程接口
+            cleared = routes[("DELETE", "/api/lessons/{lesson_id}/qa")](lid)
+            assert cleared["cleared"] == 1
+            deleted = routes[("DELETE", "/api/lessons/{lesson_id}")](lid)
+            assert deleted["deleted"] is True
+            assert store.get_lesson(lid) is None
+        finally:
+            unsub()
+
+
+def test_fast_segment_broadcast_cards_reconstruct_and_empty_job_shape() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = LessonStore(Path(tmp) / "fast.db")
+
+        class _ReconAndCardsLLM:
+            def chat_json(self, system_prompt: str, user_content: str, opts=None) -> dict:
+                if "WINDOW:" in user_content:
+                    bounds = validators.parse_window(user_content)
+                    assert bounds is not None
+                    return {
+                        "schema_version": "1.0",
+                        "window_start_ts": bounds[0],
+                        "window_end_ts": bounds[1],
+                        "coverage": "full",
+                        "key_points": [
+                            {
+                                "id": "kp_01",
+                                "text": "二次函数的对称轴公式可以计算顶点横坐标",
+                                "evidence": "今天我们讲二次函数的对称轴公式",
+                                "keywords": ["对称轴", "二次函数"],
+                                "start_ts": bounds[0],
+                                "end_ts": bounds[1],
+                            }
+                        ],
+                        "definitions": [],
+                        "emphasis": [],
+                        "todos": [],
+                        "prequestion": [],
+                    }
+                return {
+                    "schema_version": "1.0",
+                    "card_count": 1,
+                    "cards": [
+                        {
+                            "id": "c01",
+                            "type": "definition",
+                            "front": "课堂上讲到的用于计算抛物线左右居中位置的公式有何用途？",
+                            "back": "利用课上提及的公式，可以直接算得图像顶点的横坐标位置。",
+                            "difficulty": "easy",
+                            "note_ref": "kp_01",
+                            "evidence": "二次函数的对称轴公式可以计算顶点横坐标",
+                            "start_ts": 0.0,
+                            "end_ts": 5.0,
+                        }
+                    ],
+                    "coverage": {
+                        "sufficient": False,
+                        "covered_refs": ["kp_01"],
+                        "uncovered_refs": [],
+                        "shortfall_reason": "测试仅有 1 条笔记",
+                    },
+                }
+
+        manager = LessonManager(
+            _make_settings(), store,
+            llm_client=_ReconAndCardsLLM(), asr_client=_ReconAndCardsLLM(),
+        )
+        # 无任何片段时 start_cards_job 必须返回统一 {"job", "cards"} 结构且含提示
+        empty_lesson = store.create_lesson("空课程")
+        empty_res = manager.start_cards_job(empty_lesson["lesson_id"])
+        assert "job" in empty_res and empty_res["job"]["status"] == "error"
+        assert "无转写片段" in empty_res["job"]["message"]
+
+        # 快轨单段推送应立即广播 {"type": "segment"}
+        lesson = store.create_lesson("有字幕无笔记")
+        lid = lesson["lesson_id"]
+        events: list[dict] = []
+        unsub = manager.subscribe(lid, events.append)
+        try:
+            seg = Segment(seq=1, chunk_id="c1", start_ts=0.0, end_ts=5.0, speaker="", text="今天我们讲二次函数的对称轴公式", fingerprint="今天我们讲二次函数的对称轴公式")
+            manager._handle_segment(lid, seg)
+            assert len(events) == 1 and events[0]["type"] == "segment"
+            assert events[0]["segment"]["text"] == "今天我们讲二次函数的对称轴公式"
+
+            # 无笔记但有字幕时，卡片任务自动先补全笔记再成功生成卡片
+            state = manager.start_cards_job(lid, blocking=True)
+            assert state["job"]["status"] == "done"
+            assert state["cards"]["data"]["card_count"] == 1
+            assert len(store.get_window_views(lid)) == 1
         finally:
             unsub()
 

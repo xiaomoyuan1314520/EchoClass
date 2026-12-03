@@ -38,6 +38,7 @@ class Service:
     def __init__(self, *, llm_client: OpenAIClient, asr_client: OpenAIClient,
                  source: AudioSource, collect: ASRCollector,
                  push_callback: Callable[[dict], None] | None = None,
+                 segment_callback: Callable[[Segment], None] | None = None,
                  enable_correction: bool = False,
                  glossary: tuple[str, ...] | list[str] = (),
                  first_window_min_segments: int = DEFAULT_FIRST_WINDOW_MIN_SEGMENTS,
@@ -60,6 +61,7 @@ class Service:
         self._view_queue: queue.Queue[dict] = queue.Queue()
         self.delivered: list[dict] = []
         self._push_callback = push_callback or self.delivered.append
+        self._segment_callback = segment_callback
         self._reasons: list[str] = []
         self._origin: float | None = None
 
@@ -85,29 +87,26 @@ class Service:
         if not self._started:
             return
         self._stop_capture.set()
+        capture_timeout = 10.0 if timeout is None else timeout
+        self._join(0, capture_timeout)
         if flush:
-            capture_timeout = 10.0 if timeout is None else timeout
-            self._join(0, capture_timeout)
             self.flush_audio()
-            # 让调度线程再强制消费一次刷出的尾段窗口
-            if not self._stop_scheduler.is_set() and self._collect.queue.all():
-                now_ts = 0.0 if self._origin is None else time.monotonic() - self._origin
-                try:
-                    result = self._scheduler.tick(now_ts, force=True, stop_event=self._stop_scheduler)
-                except Exception:  # noqa: BLE001
-                    result = None
-                if result is not None and result.pipeline is not None:
-                    self.metrics.record_window(result)
-                    self._view_queue.put(self._to_view(result))
+        # 先让调度线程优雅退场，再单线程做一次尾段强制重构，杜绝并发 tick 导致 ApiError(0)
         self._stop_scheduler.set()
-        if not flush:
-            capture_timeout = 10.0 if timeout is None else timeout
-            self._join(0, capture_timeout)
         inflight_deadline = self._inflight_deadline
         remaining = max(0.0, inflight_deadline - time.monotonic()) if inflight_deadline is not None else 0.0
         base_sched_timeout = (pipeline.RECON_BUDGET + 1.0) if timeout is None else timeout
         sched_timeout = max(base_sched_timeout, remaining + 1.0)
         self._join(1, sched_timeout)
+        if flush and any(seg.seq > self._scheduler.watermark for seg in self._collect.queue.all()):
+            now_ts = 0.0 if self._origin is None else time.monotonic() - self._origin
+            try:
+                result = self._scheduler.tick(now_ts, force=True, stop_event=None)
+            except Exception:  # noqa: BLE001
+                result = None
+            if result is not None and result.pipeline is not None:
+                self.metrics.record_window(result)
+                self._view_queue.put(self._to_view(result))
         self._stop_push.set()
         push_timeout = 10.0 if timeout is None else timeout
         self._join(2, push_timeout)
@@ -120,13 +119,20 @@ class Service:
             self._origin = time.monotonic()
         self._frame_queue.put(frame)
 
+    def _emit_segment(self, seg: Segment | None) -> None:
+        if seg is not None and self._segment_callback is not None:
+            try:
+                self._segment_callback(seg)
+            except Exception:  # noqa: BLE001
+                pass
+
     def flush_audio(self) -> None:
         """把当前采集缓冲区内不足整块的尾音频刷出并送入 ASR。"""
         flush_fn = getattr(self._source, "flush", None)
         if not callable(flush_fn):
             return
         for chunk in flush_fn():
-            self._collect.ingest(chunk)
+            self._emit_segment(self._collect.ingest(chunk))
 
     def reconnect_audio(self) -> None:
         """断流重连代理：重置未完成块并保持时间原点不变。"""
@@ -169,7 +175,7 @@ class Service:
             except queue.Empty:
                 continue
             for chunk in self._source.push(frame):
-                self._collect.ingest(chunk)
+                self._emit_segment(self._collect.ingest(chunk))
 
     def _warmup(self) -> None:
         opts = ChatOptions(
@@ -236,6 +242,7 @@ def build_service(settings: Settings, *, llm_client: OpenAIClient | None = None,
                   asr_client: OpenAIClient | None = None,
                   source: AudioSource | None = None,
                   push_callback: Callable[[dict], None] | None = None,
+                  segment_callback: Callable[[Segment], None] | None = None,
                   enable_correction: bool = False,
                   glossary: tuple[str, ...] | list[str] = (),
                   first_window_min_segments: int = DEFAULT_FIRST_WINDOW_MIN_SEGMENTS,
@@ -253,6 +260,7 @@ def build_service(settings: Settings, *, llm_client: OpenAIClient | None = None,
         source=source,
         collect=collect,
         push_callback=push_callback,
+        segment_callback=segment_callback,
         enable_correction=enable_correction,
         glossary=glossary,
         first_window_min_segments=first_window_min_segments,
