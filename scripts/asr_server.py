@@ -42,7 +42,8 @@ class ASRBackend(Protocol):
     hotwords_supported: bool
     hotwords_count: int
 
-    def transcribe(self, audio: np.ndarray, language: str = "zh", beam_size: int = 1) -> str:
+    def transcribe(self, audio: np.ndarray, language: str = "zh", beam_size: int = 1,
+                   hotwords: str | None = None) -> str:
         ...
 
 
@@ -171,7 +172,9 @@ class WhisperBackend:
         self.hotwords_count = 0
         self._model = WhisperModel(model_name, device=device, compute_type="int8")
 
-    def transcribe(self, audio: np.ndarray, language: str = "zh", beam_size: int = 1) -> str:
+    def transcribe(self, audio: np.ndarray, language: str = "zh", beam_size: int = 1,
+                   hotwords: str | None = None) -> str:
+        del hotwords
         if audio.size == 0:
             return ""
         # beam_size 默认 1：课堂实时场景优先吞吐，1 与 5 的中文差异实测很小
@@ -182,6 +185,18 @@ class WhisperBackend:
         )
         text = "".join(seg.text for seg in segments).strip()
         return _to_simplified(text) if (language or "").startswith("zh") else text
+
+
+def _merge_hotwords(base_words: list[str], extra_raw: str | None) -> str:
+    if not extra_raw:
+        return " ".join(base_words)
+    seen = set(base_words)
+    merged = list(base_words)
+    for token in str(extra_raw).replace("|", " ").replace("，", " ").replace(",", " ").split():
+        if token and token not in seen:
+            seen.add(token)
+            merged.append(token)
+    return " ".join(merged)
 
 
 class FunASRBackend:
@@ -238,11 +253,13 @@ class FunASRBackend:
                 intra_op_num_threads=intra_op_num_threads,
             )
 
-    def transcribe(self, audio: np.ndarray, language: str = "zh", beam_size: int = 1) -> str:
+    def transcribe(self, audio: np.ndarray, language: str = "zh", beam_size: int = 1,
+                   hotwords: str | None = None) -> str:
         del language, beam_size  # Paraformer 非自回归解码无需 beam_size
         if audio.size == 0:
             return ""
-        res = self._asr(audio, hotwords=self._hotwords_str)
+        merged_hotwords = _merge_hotwords(self._hotwords_list, hotwords)
+        res = self._asr(audio, hotwords=merged_hotwords)
         text = _extract_funasr_text(res)
         if not text:
             return ""
@@ -297,11 +314,12 @@ async def transcriptions(
     model: str = Form("paraformer-zh"),
     language: str = Form("zh"),
     beam_size: int = Form(1),
+    prompt: str = Form(""),
 ) -> dict:
     del model  # 运行模型以服务端加载为准，保持 OpenAI 表单字段兼容
     assert _backend is not None, "模型尚未加载"
     audio = _decode_wav(await file.read())
-    text = _backend.transcribe(audio, language=language, beam_size=beam_size)
+    text = _backend.transcribe(audio, language=language, beam_size=beam_size, hotwords=prompt)
     return {"text": text}
 
 

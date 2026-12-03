@@ -246,7 +246,7 @@ def build_service(settings: Settings, *, llm_client: OpenAIClient | None = None,
     llm_client = llm_client or client_llm
     asr_client = asr_client or client_asr
     source = source or AudioSource(speaker="")
-    collect = ASRCollector(transcriber=asr_client)
+    collect = ASRCollector(transcriber=asr_client, hotwords=glossary)
     service = Service(
         llm_client=llm_client,
         asr_client=asr_client,

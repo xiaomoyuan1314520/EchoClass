@@ -26,9 +26,12 @@ class _MockBackend:
         self.hotwords_count = hotwords_count
         self.text = text
         self.seen_lengths: list[int] = []
+        self.seen_hotwords: list[str | None] = []
 
-    def transcribe(self, audio: np.ndarray, language: str = "zh", beam_size: int = 1) -> str:
+    def transcribe(self, audio: np.ndarray, language: str = "zh", beam_size: int = 1,
+                   hotwords: str | None = None) -> str:
         self.seen_lengths.append(int(audio.size))
+        self.seen_hotwords.append(hotwords)
         if audio.size == 0:
             return ""
         return self.text
@@ -98,9 +101,12 @@ def test_transcriptions_decodes_wav_and_returns_text() -> None:
             model="paraformer-zh",
             language="zh",
             beam_size=1,
+            prompt="顶点式|对称轴",
         ))
         assert result == {"text": "系数 a 大于零开口向上。"}
         assert mock.seen_lengths == [1600]
+        assert mock.seen_hotwords == ["顶点式|对称轴"]
+        assert asr_server._merge_hotwords(["系数", "顶点式"], "顶点式|对称轴") == "系数 顶点式 对称轴"
     finally:
         asr_server._backend = orig
 

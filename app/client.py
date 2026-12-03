@@ -189,17 +189,22 @@ class OpenAIClient:
         raise ApiError(0, f"模型连续返回非 JSON 输出: {last_error}")
 
     # ---- 语音识别 --------------------------------------------------
-    def transcribe_chunk(self, wav_path: str | Path, language: str = "zh") -> str:
+    def transcribe_chunk(self, wav_path: str | Path, language: str = "zh",
+                         prompt: str | None = None) -> str:
         """单块音频转写（官方 SDK /audio/transcriptions）。"""
         self._require_key(DEGRADED_ASR)
         wav_path = Path(wav_path)
+        kwargs: dict[str, Any] = {
+            "model": self.endpoint.model_name,
+            "language": language,
+        }
+        clean_prompt = (prompt or "").strip()
+        if clean_prompt:
+            kwargs["prompt"] = clean_prompt
         try:
             with wav_path.open("rb") as handle:
-                response = self._sdk.audio.transcriptions.create(
-                    model=self.endpoint.model_name,
-                    file=handle,
-                    language=language,
-                )
+                kwargs["file"] = handle
+                response = self._sdk.audio.transcriptions.create(**kwargs)
         except APIError as exc:
             raise _map_sdk_error(exc) from exc
         try:

@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import re
 import threading
 from collections import deque
@@ -154,10 +155,21 @@ class ASRCollector:
     """
 
     def __init__(self, *, transcriber: Transcriber,
-                 language: str = "zh", release_chunks: bool = True) -> None:
+                 language: str = "zh", release_chunks: bool = True,
+                 hotwords: Iterable[str] = ()) -> None:
         self._transcriber = transcriber
         self._language = language
         self._release_chunks = release_chunks
+        self._hotwords = tuple(str(w).strip() for w in hotwords if str(w).strip())
+        self._hotwords_prompt = " ".join(self._hotwords)
+        try:
+            sig = inspect.signature(transcriber.transcribe_chunk)
+            self._supports_prompt = (
+                "prompt" in sig.parameters
+                or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            )
+        except (TypeError, ValueError):
+            self._supports_prompt = False
         self._queue = SegmentQueue()
         self._recent: deque[Segment] = deque()
         self._notices: list[DegradedNotice] = []
@@ -183,7 +195,12 @@ class ASRCollector:
     def ingest(self, chunk: AudioChunk) -> Segment | None:
         self._counts["received"] += 1
         try:
-            raw = self._transcriber.transcribe_chunk(chunk.wav_path, language=self._language)
+            if self._hotwords_prompt and self._supports_prompt:
+                raw = self._transcriber.transcribe_chunk(
+                    chunk.wav_path, language=self._language, prompt=self._hotwords_prompt,
+                )
+            else:
+                raw = self._transcriber.transcribe_chunk(chunk.wav_path, language=self._language)
         except DegradedMode as exc:
             self._counts["degraded"] += 1
             self._notices.append(DegradedNotice(chunk.chunk_id, "degraded", exc.user_message))

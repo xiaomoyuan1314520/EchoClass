@@ -146,6 +146,15 @@ def test_transcribe_passes_file_object_and_language() -> None:
     assert kwargs["model"] == "unit-model"
     assert kwargs["language"] == "zh"
     assert hasattr(kwargs["file"], "read")
+    assert "prompt" not in kwargs
+
+    with fake_openai(lambda **_: sdk):
+        client = OpenAIClient(make_endpoint())
+        with tempfile.TemporaryDirectory() as directory:
+            wav = Path(directory) / "chunk2.wav"
+            wav.write_bytes(b"RIFF")
+            client.transcribe_chunk(wav, prompt="顶点式 对称轴")
+    assert sdk.transcribe_kwargs[1]["prompt"] == "顶点式 对称轴"
 
 
 def test_timeout_overrides_by_purpose() -> None:

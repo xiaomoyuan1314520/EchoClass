@@ -32,6 +32,7 @@ import test_service  # noqa: E402
 import test_store  # noqa: E402
 import test_types  # noqa: E402
 import test_validator_regressions  # noqa: E402
+import test_web  # noqa: E402
 
 
 def main() -> int:
@@ -45,6 +46,7 @@ def main() -> int:
                 + test_validator_regressions.main() + test_types.main()
                 + test_asr.main() + test_asr_server.main() + test_scheduler.main()
                 + test_error_warn_coverage.main()
+                + test_web.main()
                 + test_e2e_smoke.main())
     status = "全部通过" if failures == 0 else f"{failures} 个套件失败"
     print(f"\nrun_all: {status}")
