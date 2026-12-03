@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 
 from . import pipeline
-from .asr import ASRCollector
+from .asr import ASRCollector, ASRStats, DegradedNotice, Segment
 from .audio_source import AudioSource
 from .client import ChatOptions, OpenAIClient, build_clients
 from .metrics import MetricsRecorder
@@ -81,13 +81,28 @@ class Service:
         for thread in self._threads:
             thread.start()
 
-    def stop(self, timeout: float | None = None) -> None:
+    def stop(self, timeout: float | None = None, *, flush: bool = False) -> None:
         if not self._started:
             return
         self._stop_capture.set()
+        if flush:
+            capture_timeout = 10.0 if timeout is None else timeout
+            self._join(0, capture_timeout)
+            self.flush_audio()
+            # 让调度线程再强制消费一次刷出的尾段窗口
+            if not self._stop_scheduler.is_set() and self._collect.queue.all():
+                now_ts = 0.0 if self._origin is None else time.monotonic() - self._origin
+                try:
+                    result = self._scheduler.tick(now_ts, force=True, stop_event=self._stop_scheduler)
+                except Exception:  # noqa: BLE001
+                    result = None
+                if result is not None and result.pipeline is not None:
+                    self.metrics.record_window(result)
+                    self._view_queue.put(self._to_view(result))
         self._stop_scheduler.set()
-        capture_timeout = 10.0 if timeout is None else timeout
-        self._join(0, capture_timeout)
+        if not flush:
+            capture_timeout = 10.0 if timeout is None else timeout
+            self._join(0, capture_timeout)
         inflight_deadline = self._inflight_deadline
         remaining = max(0.0, inflight_deadline - time.monotonic()) if inflight_deadline is not None else 0.0
         base_sched_timeout = (pipeline.RECON_BUDGET + 1.0) if timeout is None else timeout
@@ -104,6 +119,29 @@ class Service:
         if self._origin is None:
             self._origin = time.monotonic()
         self._frame_queue.put(frame)
+
+    def flush_audio(self) -> None:
+        """把当前采集缓冲区内不足整块的尾音频刷出并送入 ASR。"""
+        flush_fn = getattr(self._source, "flush", None)
+        if not callable(flush_fn):
+            return
+        for chunk in flush_fn():
+            self._collect.ingest(chunk)
+
+    def reconnect_audio(self) -> None:
+        """断流重连代理：重置未完成块并保持时间原点不变。"""
+        reconnect_fn = getattr(self._source, "reconnect", None)
+        if callable(reconnect_fn):
+            reconnect_fn()
+
+    def segments(self) -> list[Segment]:
+        return self._collect.queue.all()
+
+    def asr_stats(self) -> ASRStats:
+        return self._collect.stats()
+
+    def asr_notices(self) -> list[DegradedNotice]:
+        return self._collect.notices()
 
     def healthz(self) -> dict:
         return {

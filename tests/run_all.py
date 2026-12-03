@@ -29,6 +29,7 @@ import test_retrieval  # noqa: E402
 import test_scheduler  # noqa: E402
 import test_schemas  # noqa: E402
 import test_service  # noqa: E402
+import test_store  # noqa: E402
 import test_types  # noqa: E402
 import test_validator_regressions  # noqa: E402
 
@@ -40,7 +41,7 @@ def main() -> int:
                 + test_live_rules.main() + test_retrieval.main()
                 + test_anki.main() + test_metrics.main() + test_privacy.main()
                 + test_deadlines.main()
-                + test_service.main() + test_schemas.main()
+                + test_service.main() + test_store.main() + test_schemas.main()
                 + test_validator_regressions.main() + test_types.main()
                 + test_asr.main() + test_asr_server.main() + test_scheduler.main()
                 + test_error_warn_coverage.main()

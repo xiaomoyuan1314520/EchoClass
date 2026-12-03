@@ -10,3 +10,9 @@ node_modules/
 
 # 端到端冒烟的合成音频，需要随仓库分发（体积 ~700KB）
 !tests/fixtures/tts_*.wav
+
+# 运行时课程数据库与导出产物
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.apkg
