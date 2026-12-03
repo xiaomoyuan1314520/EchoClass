@@ -14,6 +14,11 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+try:
+    import segno
+except ImportError:  # pragma: no cover - 仅当外部精简环境未安装 segno 时降级
+    segno = None
+
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -23,10 +28,10 @@ from pydantic import BaseModel, Field
 from . import anki, pipeline
 from . import mindmap as mindmap_mod
 from .audio_source import AudioSource, VadConfig
-from .client import OpenAIClient, build_clients
+from .client import ApiError, DegradedMode, OpenAIClient, build_clients
 from .metrics import MetricsRecorder
 from .scheduler import WINDOW_CHAR_BUDGET, WINDOW_SECONDS
-from .settings import Endpoint, Settings
+from .settings import Endpoint, Settings, load_presets, mask_api_key, save_user_overrides
 from .store import LessonStore
 
 
@@ -38,6 +43,26 @@ class CreateLessonRequest(BaseModel):
 
 class AskQuestionRequest(BaseModel):
     question: str = Field(min_length=1, max_length=500)
+
+
+class UpdateSettingsRequest(BaseModel):
+    preset: str = Field(default="", max_length=64)
+    base_url: str = Field(min_length=1, max_length=300)
+    model_name: str = Field(min_length=1, max_length=120)
+    api_key: str | None = Field(default=None, max_length=300)
+    keep_existing_key: bool = True
+
+
+class TestSettingsRequest(BaseModel):
+    preset: str = Field(default="", max_length=64)
+    base_url: str = Field(min_length=1, max_length=300)
+    model_name: str = Field(min_length=1, max_length=120)
+    api_key: str | None = Field(default=None, max_length=300)
+    keep_existing_key: bool = True
+
+
+class DetectLocalRequest(BaseModel):
+    base_url: str | None = Field(default=None, max_length=300)
 
 
 def parse_glossary(raw: list[str] | str | None) -> list[str]:
@@ -74,6 +99,13 @@ def _default_vad_config() -> VadConfig:
     return VadConfig(min_chunk=1.2, max_chunk=6.0, silence_run=0.45, adaptive=True)
 
 
+def _make_qr_svg(url: str) -> str:
+    if not url or segno is None:
+        return ""
+    qr = segno.make(url, error="m")
+    return qr.svg_inline(scale=5, border=2, dark="#101828", light="#ffffff")
+
+
 class LessonManager:
     """管理当前实时课程 Service、SQLite 持久化、WS 订阅者与课后任务。"""
 
@@ -85,6 +117,8 @@ class LessonManager:
         llm_client: OpenAIClient | None = None,
         asr_client: OpenAIClient | None = None,
         service_factory: Callable[..., Any] | None = None,
+        user_config_path: str | Path | None = None,
+        current_preset: str = "",
     ) -> None:
         self._settings = settings
         self._store = store
@@ -92,6 +126,8 @@ class LessonManager:
         self._llm_client = llm_client or default_llm
         self._asr_client = asr_client or default_asr
         self._service_factory = service_factory
+        self._user_config_path = Path(user_config_path) if user_config_path is not None else None
+        self._current_preset = str(current_preset or "")
         self._lock = threading.RLock()
         self._active_lesson_id: str | None = None
         self._active_service: Any | None = None
@@ -582,25 +618,145 @@ class LessonManager:
             payload_bytes = out_path.read_bytes()
         return f"echoclass_{lesson_id}.apkg", payload_bytes
 
-    def healthz(self) -> dict:
-        reasons = [
-            msg for msg in (
-                _endpoint_key_hint("LLM", self._settings.llm),
-                _endpoint_key_hint("ASR", self._settings.asr),
-            ) if msg
-        ]
+    def _resolve_llm_endpoint(self, req: UpdateSettingsRequest | TestSettingsRequest) -> tuple[Endpoint, str]:
+        base_url = str(req.base_url or "").strip().rstrip("/")
+        if not (base_url.startswith("http://") or base_url.startswith("https://")):
+            raise ValueError("接口地址必须以 http:// 或 https:// 开头")
+        model_name = str(req.model_name or "").strip()
+        if not model_name:
+            raise ValueError("模型名称不能为空")
+        preset_id = str(req.preset or "").strip()
+        presets = load_presets()
+        matched_preset = next((p for p in presets if p.get("id") == preset_id), None)
+        raw_key = str(req.api_key or "").strip()
+        if raw_key:
+            api_key = raw_key
+        elif req.keep_existing_key and self._settings.llm.api_key:
+            api_key = self._settings.llm.api_key
+        elif matched_preset is not None and matched_preset.get("requires_key") is False:
+            api_key = "EMPTY"
+        else:
+            api_key = ""
+        return Endpoint(base_url=base_url, model_name=model_name, api_key=api_key, api_key_env=None), preset_id
+
+    def get_settings_view(self) -> dict:
         with self._lock:
+            settings = self._settings
+            current_preset = self._current_preset
+            cfg_path = self._user_config_path
+        presets = load_presets()
+        llm = settings.llm
+        asr = settings.asr
+        return {
+            "profile": settings.profile,
+            "presets": presets,
+            "current_preset": current_preset,
+            "llm": {
+                "base_url": llm.base_url,
+                "model_name": llm.model_name,
+                "has_key": llm.has_key,
+                "api_key_masked": mask_api_key(llm.api_key),
+                "is_local_empty": llm.api_key == "EMPTY",
+            },
+            "asr": {
+                "base_url": asr.base_url,
+                "model_name": asr.model_name,
+                "has_key": asr.has_key,
+            },
+            "user_config_path": str(cfg_path) if cfg_path is not None else None,
+        }
+
+    def update_llm_settings(self, req: UpdateSettingsRequest) -> dict:
+        new_llm, preset_id = self._resolve_llm_endpoint(req)
+        with self._lock:
+            self._settings = Settings(profile=self._settings.profile, asr=self._settings.asr, llm=new_llm)
+            self._current_preset = preset_id
+            reconfig = getattr(self._llm_client, "reconfigure", None)
+            if callable(reconfig):
+                reconfig(new_llm)
+            cfg_path = self._user_config_path
+        if cfg_path is not None:
+            save_user_overrides(
+                cfg_path,
+                {
+                    "preset": preset_id,
+                    "llm": {
+                        "base_url": new_llm.base_url,
+                        "model_name": new_llm.model_name,
+                        "api_key": new_llm.api_key,
+                    },
+                },
+            )
+        return {"ok": True, "settings": self.get_settings_view()}
+
+    def test_llm_settings(self, req: TestSettingsRequest) -> dict:
+        try:
+            endpoint, _ = self._resolve_llm_endpoint(req)
+        except ValueError as exc:
+            return {"ok": False, "message": str(exc)}
+        probe_client = OpenAIClient(endpoint, timeout=12.0)
+        try:
+            res = probe_client.probe_connection(timeout_sec=12.0)
+            return {
+                "ok": True,
+                "latency_ms": res["latency_ms"],
+                "model": res["model"],
+                "message": f"连接成功，模型 {res['model']} 响应耗时 {res['latency_ms']} ms",
+            }
+        except DegradedMode as exc:
+            return {"ok": False, "message": exc.user_message}
+        except ApiError as exc:
+            detail = f"HTTP {exc.status}" if exc.status else "网络连接失败或超时"
+            return {"ok": False, "message": f"连接失败：{detail}"}
+
+    def detect_local_llm(self, base_url: str | None = None) -> dict:
+        presets = load_presets()
+        local_preset = next((p for p in presets if p.get("local") is True), None)
+        target_url = str(base_url or (local_preset.get("base_url") if local_preset else "") or "").strip().rstrip("/")
+        if not target_url:
+            return {"ok": False, "base_url": "", "models": [], "message": "未找到本机推理引擎预设地址"}
+        if not (target_url.startswith("http://") or target_url.startswith("https://")):
+            return {"ok": False, "base_url": target_url, "models": [], "message": "本机地址须以 http:// 或 https:// 开头"}
+        probe = OpenAIClient(Endpoint(base_url=target_url, model_name="probe", api_key="EMPTY", api_key_env=None), timeout=3.0)
+        try:
+            models = probe.list_models(timeout_sec=3.0)
+        except ApiError:
+            return {
+                "ok": False,
+                "base_url": target_url,
+                "models": [],
+                "message": "未检测到正在运行的本机模型服务，请确认已启动本地推理引擎或改用云端 API Key",
+            }
+        return {
+            "ok": True,
+            "base_url": target_url,
+            "models": models,
+            "recommended": models[0] if models else "",
+            "message": f"检测到 {len(models)} 个本机可用模型" if models else "本机服务在线，但尚未拉取可用模型",
+        }
+
+    def healthz(self) -> dict:
+        with self._lock:
+            settings = self._settings
             lid = self._active_lesson_id
             svc = self._active_service
+        reasons = [
+            msg for msg in (
+                _endpoint_key_hint("LLM", settings.llm),
+                _endpoint_key_hint("ASR", settings.asr),
+            ) if msg
+        ]
         svc_health = svc.healthz() if svc is not None and hasattr(svc, "healthz") else None
         asr_stats = asdict(svc.asr_stats()) if svc is not None and hasattr(svc, "asr_stats") else None
         degraded = bool(reasons) or bool(svc_health and svc_health.get("degraded"))
         return {
             "status": "ok",
-            "profile": self._settings.profile,
+            "profile": settings.profile,
             "degraded": degraded,
             "reason": "; ".join(reasons) if reasons else (svc_health.get("reason") if svc_health else None),
             "active_lesson_id": lid,
+            "llm_model": settings.llm.model_name,
+            "llm_has_key": settings.llm.has_key,
             "service": svc_health,
             "asr_stats": asr_stats,
         }
@@ -618,12 +774,20 @@ def create_app(
     store_path: str | Path | None = None,
     static_dir: str | Path | None = None,
     manager: LessonManager | None = None,
+    user_config_path: str | Path | None = None,
+    current_preset: str = "",
+    lan_info: dict | None = None,
 ) -> FastAPI:
     """构建带全部 REST + WebSocket + 静态页托管路由的 FastAPI 应用。"""
     if manager is None:
         db_file = Path(store_path) if store_path is not None else Path("data/echoclass.db")
         store = LessonStore(db_file)
-        manager = LessonManager(settings, store)
+        manager = LessonManager(
+            settings,
+            store,
+            user_config_path=user_config_path,
+            current_preset=current_preset,
+        )
 
     api = FastAPI(title="EchoClass Live Server")
     api.state.manager = manager
@@ -631,6 +795,47 @@ def create_app(
     @api.get("/healthz")
     def healthz() -> dict:
         return manager.healthz()
+
+    @api.get("/api/lan-info")
+    def get_lan_info(url: str | None = None) -> dict:
+        info = dict(lan_info or {})
+        urls = [str(item) for item in (info.get("urls") or ()) if item]
+        primary = str(info.get("primary_url") or (urls[0] if urls else ""))
+        selected = url if (url and url in urls) else primary
+        https_on = bool(info.get("https"))
+        return {
+            "lan_enabled": bool(info.get("lan_enabled")),
+            "https": https_on,
+            "port": info.get("port"),
+            "primary_url": primary,
+            "selected_url": selected,
+            "urls": urls,
+            "qr_svg": _make_qr_svg(selected),
+            "mic_note": (
+                "已启用 HTTPS：手机信任证书后即可直接用手机麦克风推流，或随时同屏观看。"
+                if https_on
+                else "局域网 HTTP 模式下手机可实时同步看字幕、总结与思维导图；录音请由电脑发起（或启用 --https 用手机当麦克风）。"
+            ),
+        }
+
+    @api.get("/api/settings")
+    def get_settings() -> dict:
+        return manager.get_settings_view()
+
+    @api.put("/api/settings")
+    def put_settings(body: UpdateSettingsRequest) -> dict:
+        try:
+            return manager.update_llm_settings(body)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    @api.post("/api/settings/test")
+    def test_settings(body: TestSettingsRequest) -> dict:
+        return manager.test_llm_settings(body)
+
+    @api.post("/api/settings/detect-local")
+    def detect_local(body: DetectLocalRequest | None = None) -> dict:
+        return manager.detect_local_llm(body.base_url if body is not None else None)
 
     @api.get("/metrics")
     def metrics() -> Response:

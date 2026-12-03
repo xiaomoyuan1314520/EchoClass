@@ -61,6 +61,10 @@ const state = {
   mindmapLastSig: "",
   mindmapNodeCount: 0,
   mindmapTimer: null,
+  settingsView: null,
+  settingsPrompted: false,
+  selectedPresetId: "",
+  mobileTab: "subtitle",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -184,6 +188,7 @@ function renderBanners() {
 function renderSubtitles() {
   const segs = Array.from(state.segmentsBySeq.values()).sort((a, b) => a.seq - b.seq);
   $("segCount").textContent = `${segs.length} 段`;
+  if ($("mTabSegCount")) $("mTabSegCount").textContent = String(segs.length);
   const el = $("subtitleList");
   if (!segs.length) {
     el.innerHTML = '<div class="empty-state">新建或选择一个课程后，点击「开始上课（麦克风）」或「导入 WAV 试跑」即可开始实时转写与语义重构。</div>';
@@ -263,6 +268,7 @@ function renderCoreSummarySection() {
 
 function renderNotes() {
   $("winCount").textContent = `${state.windowViews.length} 窗`;
+  if ($("mTabWinCount")) $("mTabWinCount").textContent = String(state.windowViews.length);
   const el = $("notesList");
   const coreHtml = renderCoreSummarySection();
   const views = state.windowViews.filter((v) => v && (v.display_data || v.data));
@@ -329,8 +335,24 @@ function renderNotes() {
   el.innerHTML = coreHtml + divider + windowsHtml;
 }
 
+function setMobileTab(tabName) {
+  state.mobileTab = tabName || "subtitle";
+  document.querySelectorAll("[data-mobile-pane]").forEach((pane) => {
+    pane.classList.toggle("mobile-active", pane.dataset.mobilePane === state.mobileTab);
+  });
+  document.querySelectorAll("#mobileTabBar button[data-mobile-tab]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mobileTab === state.mobileTab);
+  });
+  if (state.mobileTab === "mindmap") {
+    requestAnimationFrame(() => fitMindmapZoom());
+  }
+}
+
 function jumpToSubtitle(startTs, endTs) {
   switchTab("live");
+  if (window.innerWidth <= 820) {
+    setMobileTab("subtitle");
+  }
   const segEls = Array.from(document.querySelectorAll("#subtitleList .seg-item"));
   if (!segEls.length) return;
   let best = segEls[0];
@@ -616,6 +638,7 @@ function layoutMindmap(root) {
 
 function updateMindmapBadge() {
   const badge = $("mindmapBadge");
+  if ($("mTabNodeCount")) $("mTabNodeCount").textContent = String(state.mindmapNodeCount || 0);
   if (!badge) return;
   const isLive = Boolean(state.currentLesson && state.currentLesson.status === "live");
   if (state.mindmapBusy) {
@@ -993,19 +1016,221 @@ function switchTab(tabName) {
 }
 
 // ------------------------------------------------------------------ 数据同步 & WS
+function setSettingsStatus(kind, message) {
+  const box = $("settingsStatus");
+  if (!box) return;
+  if (!message) {
+    box.className = "settings-status hidden";
+    box.textContent = "";
+    return;
+  }
+  box.className = `settings-status ${kind || "info"}`;
+  box.textContent = message;
+}
+
+function renderPresetButtons() {
+  const list = $("presetList");
+  if (!list || !state.settingsView) return;
+  const presets = state.settingsView.presets || [];
+  list.innerHTML = presets.map((p) => {
+    const active = p.id === state.selectedPresetId ? "active" : "";
+    return `<button type="button" class="preset-btn ${active}" data-preset-id="${escapeHtml(p.id)}">${escapeHtml(p.name)}</button>`;
+  }).join("");
+  const current = presets.find((p) => p.id === state.selectedPresetId);
+  if ($("presetHint")) {
+    $("presetHint").textContent = current && current.hint ? current.hint : "可任意选择服务商或填入自定义 OpenAI 兼容接口地址。";
+  }
+}
+
+function applyPresetToForm(presetId) {
+  if (!state.settingsView) return;
+  const presets = state.settingsView.presets || [];
+  const preset = presets.find((p) => p.id === presetId);
+  if (!preset) return;
+  state.selectedPresetId = preset.id;
+  if (preset.base_url) $("setBaseUrl").value = preset.base_url;
+  if (preset.model_name) $("setModelName").value = preset.model_name;
+  if (preset.requires_key === false) {
+    $("setApiKey").value = "EMPTY";
+    $("setKeyStatus").textContent = "本机推理引擎无需密钥，使用占位凭据 EMPTY。";
+  } else {
+    $("setApiKey").value = "";
+    $("setKeyStatus").textContent = "请输入该服务商的 API Key；若需保持当前已保存密钥不变，可留空直接保存。";
+  }
+  if ($("localModelsRow")) {
+    $("localModelsRow").classList.add("hidden");
+    $("localModelsRow").innerHTML = "";
+  }
+  setSettingsStatus("", "");
+  renderPresetButtons();
+}
+
+function renderSettingsModal(view, { onboarding = false } = {}) {
+  state.settingsView = view;
+  const presets = view.presets || [];
+  const llm = view.llm || {};
+  let presetId = view.current_preset || "";
+  if (!presetId) {
+    const byUrl = presets.find((p) => p.base_url && p.base_url === llm.base_url);
+    presetId = byUrl ? byUrl.id : (presets[0] ? presets[0].id : "");
+  }
+  state.selectedPresetId = presetId;
+  $("setBaseUrl").value = llm.base_url || "";
+  $("setModelName").value = llm.model_name || "";
+  $("setApiKey").value = "";
+  $("setApiKey").type = "password";
+  if ($("btnToggleKeyVis")) $("btnToggleKeyVis").textContent = "显示";
+  if (llm.has_key) {
+    $("setKeyStatus").textContent = llm.is_local_empty
+      ? "当前已配置为本机免密模式（EMPTY）。"
+      : `当前已保存密钥：${llm.api_key_masked}（输入框留空即保持原密钥不变）`;
+  } else {
+    $("setKeyStatus").textContent = "当前尚未保存 API Key；支持任意 OpenAI 兼容密钥。";
+  }
+  if ($("settingsOnboardingHint")) {
+    $("settingsOnboardingHint").classList.toggle("hidden", !(onboarding || !llm.has_key));
+  }
+  if ($("localModelsRow")) {
+    $("localModelsRow").classList.add("hidden");
+    $("localModelsRow").innerHTML = "";
+  }
+  setSettingsStatus("", "");
+  renderPresetButtons();
+}
+
+async function openSettingsModal({ onboarding = false } = {}) {
+  const modal = $("settingsModal");
+  if (!modal) return;
+  try {
+    const view = await apiJson("/api/settings");
+    renderSettingsModal(view, { onboarding });
+    modal.classList.remove("hidden");
+  } catch (err) {
+    alert(`读取模型设置失败：${err.message}`);
+  }
+}
+
+function closeSettingsModal() {
+  const modal = $("settingsModal");
+  if (modal) modal.classList.add("hidden");
+}
+
+function collectSettingsPayload() {
+  const rawKey = $("setApiKey").value.trim();
+  const baseUrl = $("setBaseUrl").value.trim();
+  const modelName = $("setModelName").value.trim();
+  const presets = (state.settingsView && state.settingsView.presets) || [];
+  const currentPreset = presets.find((p) => p.id === state.selectedPresetId);
+  const previousUrl = (state.settingsView && state.settingsView.llm && state.settingsView.llm.base_url) || "";
+  const urlChanged = Boolean(previousUrl && baseUrl && previousUrl !== baseUrl);
+  const keepExisting = !rawKey && !urlChanged && (!currentPreset || currentPreset.requires_key !== false);
+  return {
+    preset: state.selectedPresetId || "",
+    base_url: baseUrl,
+    model_name: modelName,
+    api_key: rawKey || null,
+    keep_existing_key: keepExisting,
+  };
+}
+
+async function detectLocalModels() {
+  const btn = $("btnDetectLocal");
+  const row = $("localModelsRow");
+  if (btn) { btn.disabled = true; btn.textContent = "检测中…"; }
+  setSettingsStatus("info", "正在探测本机 Ollama 服务…");
+  try {
+    const res = await apiJson("/api/settings/detect-local", { method: "POST", body: JSON.stringify({}) });
+    if (!res.ok) {
+      if (row) row.classList.add("hidden");
+      setSettingsStatus("err", res.message || "未检测到本机模型服务");
+      return;
+    }
+    state.selectedPresetId = "ollama";
+    $("setBaseUrl").value = res.base_url || $("setBaseUrl").value;
+    if (res.recommended) $("setModelName").value = res.recommended;
+    $("setApiKey").value = "EMPTY";
+    renderPresetButtons();
+    if (row) {
+      if (res.models && res.models.length) {
+        row.innerHTML = `<span>检测到本机模型（点击选用）：</span>` + res.models.map((m) => (
+          `<button type="button" class="local-chip" data-local-model="${escapeHtml(m)}">${escapeHtml(m)}</button>`
+        )).join("");
+        row.classList.remove("hidden");
+      } else {
+        row.classList.add("hidden");
+      }
+    }
+    setSettingsStatus("ok", res.message || "已检测到本机 Ollama 服务");
+  } catch (err) {
+    setSettingsStatus("err", `检测失败：${err.message}`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🔍 检测本机 Ollama"; }
+  }
+}
+
+async function testModelSettings() {
+  const payload = collectSettingsPayload();
+  if (!payload.base_url || !payload.model_name) {
+    setSettingsStatus("err", "请先填写接口地址和模型名称");
+    return;
+  }
+  const btn = $("btnTestSettings");
+  if (btn) { btn.disabled = true; btn.textContent = "测试中…"; }
+  setSettingsStatus("info", "正在发送测试请求，请稍候…");
+  try {
+    const res = await apiJson("/api/settings/test", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    setSettingsStatus(res.ok ? "ok" : "err", res.message || (res.ok ? "连接成功" : "连接失败"));
+  } catch (err) {
+    setSettingsStatus("err", `测试异常：${err.message}`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "测试连接"; }
+  }
+}
+
+async function saveModelSettings() {
+  const payload = collectSettingsPayload();
+  if (!payload.base_url || !payload.model_name) {
+    setSettingsStatus("err", "请先填写接口地址和模型名称");
+    return;
+  }
+  const btn = $("btnSaveSettings");
+  if (btn) { btn.disabled = true; btn.textContent = "保存中…"; }
+  try {
+    const res = await apiJson("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+    state.settingsView = res.settings;
+    await refreshHealth();
+    setSettingsStatus("ok", "设置已保存并立即生效！");
+    setTimeout(() => closeSettingsModal(), 450);
+  } catch (err) {
+    setSettingsStatus("err", `保存失败：${err.message}`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "保存并生效"; }
+  }
+}
+
 async function refreshHealth() {
   try {
     const h = await apiJson("/healthz");
     const badge = $("healthBadge");
     if (h.degraded) {
       badge.className = "pill pill-warn";
-      badge.textContent = `降级 (${h.profile})：${h.reason || "缺凭据"}`;
+      badge.textContent = `未配 Key · 点此设置 (${h.llm_model || h.profile})`;
+      if (h.llm_has_key === false && !state.settingsPrompted) {
+        state.settingsPrompted = true;
+        openSettingsModal({ onboarding: true }).catch(() => {});
+      }
     } else if (h.service && h.service.warmup_state === "pending") {
       badge.className = "pill pill-warn";
-      badge.textContent = `引擎预热中 (${h.profile})`;
+      badge.textContent = `引擎预热中 (${h.llm_model || h.profile})`;
     } else {
       badge.className = "pill pill-ok";
-      badge.textContent = `服务就绪 (${h.profile})`;
+      badge.textContent = `服务就绪 · ${h.llm_model || h.profile}`;
     }
   } catch {
     const badge = $("healthBadge");
@@ -1193,6 +1418,11 @@ async function startMicCapture() {
   if (state.audioWs && state.audioWs.readyState === WebSocket.OPEN) {
     stopAudioCapture();
     return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    throw new Error(
+      "当前页面未在安全上下文运行（手机在 HTTP 局域网模式下默认仅可同步观看字幕与导图）。请在电脑端启动录音，或用 --https 启动后再试。"
+    );
   }
   const lid = await ensureActiveLesson();
   const stream = await navigator.mediaDevices.getUserMedia({
@@ -1527,11 +1757,149 @@ function bindEvents() {
       location.href = `/api/lessons/${state.currentLessonId}/anki`;
     });
   }
+
+  if ($("btnOpenSettings")) {
+    $("btnOpenSettings").addEventListener("click", () => openSettingsModal());
+  }
+  if ($("healthBadge")) {
+    $("healthBadge").addEventListener("click", () => openSettingsModal());
+  }
+  if ($("btnCloseSettings")) {
+    $("btnCloseSettings").addEventListener("click", () => closeSettingsModal());
+  }
+  if ($("settingsModal")) {
+    $("settingsModal").addEventListener("click", (ev) => {
+      if (ev.target === $("settingsModal")) closeSettingsModal();
+    });
+  }
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && $("settingsModal") && !$("settingsModal").classList.contains("hidden")) {
+      closeSettingsModal();
+    }
+  });
+  if ($("presetList")) {
+    $("presetList").addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-preset-id]");
+      if (btn) applyPresetToForm(btn.dataset.presetId);
+    });
+  }
+  if ($("localModelsRow")) {
+    $("localModelsRow").addEventListener("click", (ev) => {
+      const chip = ev.target.closest("button[data-local-model]");
+      if (!chip) return;
+      $("setModelName").value = chip.dataset.localModel;
+      setSettingsStatus("ok", `已选择本机模型 ${chip.dataset.localModel}，点击「保存并生效」即可使用`);
+    });
+  }
+  if ($("btnDetectLocal")) {
+    $("btnDetectLocal").addEventListener("click", () => detectLocalModels());
+  }
+  if ($("btnToggleKeyVis")) {
+    $("btnToggleKeyVis").addEventListener("click", () => {
+      const input = $("setApiKey");
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      $("btnToggleKeyVis").textContent = show ? "隐藏" : "显示";
+    });
+  }
+  if ($("btnTestSettings")) {
+    $("btnTestSettings").addEventListener("click", () => testModelSettings());
+  }
+  if ($("btnSaveSettings")) {
+    $("btnSaveSettings").addEventListener("click", () => saveModelSettings());
+  }
+
+  if ($("mobileTabBar")) {
+    $("mobileTabBar").addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-mobile-tab]");
+      if (btn) setMobileTab(btn.dataset.mobileTab);
+    });
+  }
+  if ($("btnPhoneSync")) {
+    $("btnPhoneSync").addEventListener("click", () => openPhoneModal());
+  }
+  if ($("btnClosePhone")) {
+    $("btnClosePhone").addEventListener("click", () => closePhoneModal());
+  }
+  if ($("phoneModal")) {
+    $("phoneModal").addEventListener("click", (ev) => {
+      if (ev.target === $("phoneModal")) closePhoneModal();
+    });
+  }
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && $("phoneModal") && !$("phoneModal").classList.contains("hidden")) {
+      closePhoneModal();
+    }
+  });
+  if ($("btnCopyPhoneUrl")) {
+    $("btnCopyPhoneUrl").addEventListener("click", async () => {
+      const url = $("phoneUrlText") ? $("phoneUrlText").value : "";
+      if (!url) return;
+      try {
+        await navigator.clipboard.writeText(url);
+        $("btnCopyPhoneUrl").textContent = "已复制";
+        setTimeout(() => { $("btnCopyPhoneUrl").textContent = "复制链接"; }, 1200);
+      } catch {
+        $("phoneUrlText").select();
+        document.execCommand("copy");
+      }
+    });
+  }
+  if ($("phoneUrlChoices")) {
+    $("phoneUrlChoices").addEventListener("click", (ev) => {
+      const chip = ev.target.closest("button[data-lan-url]");
+      if (chip) openPhoneModal(chip.dataset.lanUrl);
+    });
+  }
+}
+
+async function openPhoneModal(selectedUrl = null) {
+  const modal = $("phoneModal");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+  const qrBox = $("phoneQrBox");
+  const noteEl = $("phoneLanNote");
+  const choicesEl = $("phoneUrlChoices");
+  if (qrBox) qrBox.innerHTML = '<div class="empty-state">正在生成二维码…</div>';
+  try {
+    const query = selectedUrl ? `?url=${encodeURIComponent(selectedUrl)}` : "";
+    const info = await apiJson(`/api/lan-info${query}`);
+    if ($("phoneUrlText")) $("phoneUrlText").value = info.selected_url || info.primary_url || location.href;
+    if (qrBox) {
+      qrBox.innerHTML = info.qr_svg || '<div class="empty-state">未获取到二维码，请手动复制下方链接打开。</div>';
+    }
+    if (choicesEl) {
+      const urls = info.urls || [];
+      if (urls.length > 1) {
+        choicesEl.innerHTML = `<span>检测到多个网卡地址（扫码不通可切换）：</span>` + urls.map((u) => {
+          const active = u === info.selected_url ? " active" : "";
+          return `<button type="button" class="local-chip${active}" data-lan-url="${escapeHtml(u)}">${escapeHtml(u)}</button>`;
+        }).join("");
+        choicesEl.classList.remove("hidden");
+      } else {
+        choicesEl.classList.add("hidden");
+      }
+    }
+    if (noteEl) {
+      const warn = info.lan_enabled
+        ? info.mic_note
+        : "当前仅绑定本机地址（127.0.0.1），手机无法直接连入；请直接双击运行 EchoClass.exe 或使用 --lan 参数启动。";
+      noteEl.textContent = warn || "";
+      noteEl.className = `settings-status ${info.lan_enabled ? "info" : "err"}`;
+    }
+  } catch (err) {
+    if (qrBox) qrBox.innerHTML = `<div class="empty-state">读取局域网信息失败：${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function closePhoneModal() {
+  if ($("phoneModal")) $("phoneModal").classList.add("hidden");
 }
 
 async function boot() {
   initAccessibilityPrefs();
   bindEvents();
+  setMobileTab("subtitle");
   await refreshHealth();
   await refreshLessons();
   setInterval(refreshHealth, 8000);

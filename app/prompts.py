@@ -5,9 +5,11 @@
 """
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
-PROMPT_DIR = Path(__file__).resolve().parent.parent / "prompts"
+_BASE_DIR = Path(getattr(sys, "_MEIPASS", None) or Path(__file__).resolve().parent.parent)
+PROMPT_DIR = _BASE_DIR / "prompts"
 
 PROMPT_FILES = {
     "recon": "01-realtime-semantic-recon.md",

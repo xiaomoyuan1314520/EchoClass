@@ -9,11 +9,35 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
+
+def resource_root() -> Path:
+    """定位只读资源根目录（兼容源码运行与 PyInstaller 解包目录）。"""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return Path(meipass)
+    return Path(__file__).resolve().parent.parent
+
+
+CONFIG_DIR = resource_root() / "config"
 PROFILES = ("dev", "local", "mixed", "dcu")
+
+
+def default_user_config_path() -> Path:
+    """定位可写的用户模型配置覆盖文件。"""
+    override = os.environ.get("ECHOCLASS_USER_CONFIG", "").strip()
+    if override:
+        return Path(override)
+    if getattr(sys, "frozen", False):
+        local_appdata = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_appdata:
+            return Path(local_appdata) / "EchoClass" / "user_settings.json"
+        return Path.home() / ".echoclass" / "user_settings.json"
+    return Path(__file__).resolve().parent.parent / "data" / "user_settings.json"
 
 
 class ConfigError(RuntimeError):
@@ -88,4 +112,80 @@ def load_settings(profile: str | None = None, path: str | Path | None = None) ->
         profile=str(raw.get("profile") or profile),
         asr=_endpoint(raw.get("asr", {}), "asr"),
         llm=_endpoint(raw.get("llm", {}), "llm"),
+    )
+
+
+def load_presets() -> list[dict]:
+    """加载外置模型厂商预设（地址与模型名仅存于 config/presets.json）。"""
+    path = CONFIG_DIR / "presets.json"
+    if not path.exists():
+        return []
+    raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    presets = raw.get("presets")
+    return list(presets) if isinstance(presets, list) else []
+
+
+def mask_api_key(key: str) -> str:
+    """对界面展示的凭据做不可逆脱敏。"""
+    clean = str(key or "").strip()
+    if not clean:
+        return ""
+    if clean == "EMPTY":
+        return "EMPTY"
+    if len(clean) <= 8:
+        return "****"
+    return f"{clean[:4]}...{clean[-4:]}"
+
+
+def load_user_overrides(path: str | Path) -> dict | None:
+    """读取用户保存的模型覆盖配置；不存在或损坏时返回 None。"""
+    target = Path(path)
+    if not target.exists():
+        return None
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def save_user_overrides(path: str | Path, data: dict) -> Path:
+    """原子写入用户模型配置覆盖文件。"""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload_text = json.dumps(data, ensure_ascii=False, indent=2)
+    fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=".user_settings_", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload_text)
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return target
+
+
+def apply_user_overrides(settings: Settings, overrides: dict | None) -> Settings:
+    """将 user_settings.json 内的 llm 端点覆盖应用到 Settings。"""
+    if not isinstance(overrides, dict):
+        return settings
+    llm_raw = overrides.get("llm")
+    if not isinstance(llm_raw, dict):
+        return settings
+    base_url = str(llm_raw.get("base_url") or "").strip().rstrip("/")
+    model_name = str(llm_raw.get("model_name") or "").strip()
+    if not base_url or not model_name:
+        return settings
+    api_key = str(llm_raw.get("api_key") or "").strip()
+    return Settings(
+        profile=settings.profile,
+        asr=settings.asr,
+        llm=Endpoint(
+            base_url=base_url,
+            model_name=model_name,
+            api_key=api_key,
+            api_key_env=None,
+        ),
     )

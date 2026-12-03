@@ -282,7 +282,19 @@ class FunASRBackend:
         punc_model_dir: str | None = None,
         intra_op_num_threads: int = 4,
     ) -> None:
-        from funasr_onnx import CT_Transformer, ContextualParaformer
+        import importlib.util
+        import sys
+        import types
+
+        injected_torch_stub = False
+        if importlib.util.find_spec("torch") is None and "torch" not in sys.modules:
+            sys.modules["torch"] = types.ModuleType("torch")
+            injected_torch_stub = True
+        try:
+            from funasr_onnx import CT_Transformer, ContextualParaformer
+        finally:
+            if injected_torch_stub:
+                sys.modules.pop("torch", None)
 
         self.model_name = model_name
         self.device = device

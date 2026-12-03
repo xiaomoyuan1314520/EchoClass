@@ -89,18 +89,34 @@ class OpenAIClient:
     """OpenAI 兼容协议调用层，底层使用官方 SDK。"""
 
     def __init__(self, endpoint: Endpoint, timeout: float = 20.0):
-        self.endpoint = endpoint
+        self._lock = threading.RLock()
         self.timeout = timeout
-        self._sdk = OpenAI(
+        self.endpoint = endpoint
+        self._sdk = self._build_sdk(endpoint)
+
+    def _build_sdk(self, endpoint: Endpoint) -> OpenAI:
+        return OpenAI(
             base_url=endpoint.base_url,
             api_key=endpoint.api_key or "EMPTY",
-            timeout=timeout,
+            timeout=self.timeout,
             max_retries=0,
         )
 
+    def reconfigure(self, endpoint: Endpoint) -> None:
+        """热更新当前客户端使用的端点与凭据（线程安全）。"""
+        new_sdk = self._build_sdk(endpoint)
+        with self._lock:
+            self.endpoint = endpoint
+            self._sdk = new_sdk
+
+    def _snapshot(self) -> tuple[Endpoint, OpenAI]:
+        with self._lock:
+            return self.endpoint, self._sdk
+
     def _require_key(self, degraded_message: str) -> None:
-        if not self.endpoint.has_key:
-            env_hint = f"（请配置环境变量 {self.endpoint.api_key_env}）" if self.endpoint.api_key_env else ""
+        endpoint, _ = self._snapshot()
+        if not endpoint.has_key:
+            env_hint = f"（请配置环境变量 {endpoint.api_key_env}）" if endpoint.api_key_env else ""
             raise DegradedMode(f"{degraded_message}{env_hint}")
 
     def _effective_timeout(self, opts: ChatOptions) -> float | None:
@@ -116,7 +132,7 @@ class OpenAIClient:
         return min(cap, remaining)
 
     # ---- 文本 / JSON ----------------------------------------------
-    def _call_chat(self, sdk, payload: dict[str, Any], opts: ChatOptions):
+    def _call_chat(self, base_sdk, sdk, payload: dict[str, Any], opts: ChatOptions):
         """发起请求；服务端不认识 response_format 时剔除该参数降级重发一次。
 
         vLLM / Ollama / 各家网关对 json_object 的支持不一致，现场不该为此改配置再重启。
@@ -126,7 +142,7 @@ class OpenAIClient:
         except APIStatusError as exc:
             if "response_format" in payload and exc.status_code in (400, 404, 422):
                 retry_timeout = self._effective_timeout(opts)
-                retry_sdk = self._sdk.with_options(timeout=retry_timeout) if retry_timeout is not None else sdk
+                retry_sdk = base_sdk.with_options(timeout=retry_timeout) if retry_timeout is not None else sdk
                 retry_payload = dict(payload)
                 retry_payload.pop("response_format", None)
                 print(
@@ -145,23 +161,49 @@ class OpenAIClient:
     def chat(self, messages: list[dict], opts: ChatOptions | None = None) -> str:
         opts = opts or ChatOptions()
         self._require_key(DEGRADED_LLM)
+        endpoint, base_sdk = self._snapshot()
         effective_timeout = self._effective_timeout(opts)
         payload: dict[str, Any] = {
-            "model": self.endpoint.model_name,
+            "model": endpoint.model_name,
             "messages": messages,
             "temperature": opts.temperature,
             "max_tokens": opts.max_tokens,
         }
         if opts.json_mode:
             payload["response_format"] = {"type": "json_object"}
-        sdk = self._sdk
+        sdk = base_sdk
         if effective_timeout is not None:
-            sdk = self._sdk.with_options(timeout=effective_timeout)
-        response = self._call_chat(sdk, payload, opts)
+            sdk = base_sdk.with_options(timeout=effective_timeout)
+        response = self._call_chat(base_sdk, sdk, payload, opts)
         try:
             return response.choices[0].message.content or ""
         except (AttributeError, KeyError, IndexError, TypeError) as exc:
             raise ApiError(0, f"响应结构异常 (type={type(response).__name__})") from exc
+
+    def list_models(self, timeout_sec: float = 4.0) -> list[str]:
+        """枚举当前 OpenAI 兼容服务端可用模型列表（用于探测本机推理引擎）。"""
+        _, base_sdk = self._snapshot()
+        try:
+            resp = base_sdk.with_options(timeout=timeout_sec).models.list()
+        except APIError as exc:
+            raise _map_sdk_error(exc) from exc
+        items = getattr(resp, "data", None) or []
+        return [str(item.id) for item in items if getattr(item, "id", None)]
+
+    def probe_connection(self, timeout_sec: float = 10.0) -> dict[str, Any]:
+        """发送最小对话请求验证模型端点与凭据连通性。"""
+        self._require_key(DEGRADED_LLM)
+        endpoint, _ = self._snapshot()
+        t0 = time.monotonic()
+        self.chat(
+            [{"role": "user", "content": "hi"}],
+            ChatOptions(max_tokens=4, timeout_sec=timeout_sec, max_retries=0, json_mode=False),
+        )
+        return {
+            "ok": True,
+            "latency_ms": max(0, int((time.monotonic() - t0) * 1000)),
+            "model": endpoint.model_name,
+        }
 
     def chat_json(self, system_prompt: str, user_content: str,
                   opts: ChatOptions | None = None) -> dict:
@@ -193,9 +235,10 @@ class OpenAIClient:
                          prompt: str | None = None) -> str:
         """单块音频转写（官方 SDK /audio/transcriptions）。"""
         self._require_key(DEGRADED_ASR)
+        endpoint, sdk = self._snapshot()
         wav_path = Path(wav_path)
         kwargs: dict[str, Any] = {
-            "model": self.endpoint.model_name,
+            "model": endpoint.model_name,
             "language": language,
         }
         clean_prompt = (prompt or "").strip()
@@ -204,7 +247,7 @@ class OpenAIClient:
         try:
             with wav_path.open("rb") as handle:
                 kwargs["file"] = handle
-                response = self._sdk.audio.transcriptions.create(**kwargs)
+                response = sdk.audio.transcriptions.create(**kwargs)
         except APIError as exc:
             raise _map_sdk_error(exc) from exc
         try:

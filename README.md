@@ -14,7 +14,8 @@ EchoClass/
 │   ├─ dev.json                 开发阶段：云端 OpenAI 兼容接口 + 环境变量鉴权
 │   ├─ local.json               本机联调：Ollama 7B + 本地 FunASR
 │   ├─ mixed.json               混合模式：本地 FunASR + 云端 LLM
-│   └─ dcu.json                 交付阶段：本地 vLLM + 本地 FunASR
+│   ├─ dcu.json                 交付阶段：本地 vLLM + 本地 FunASR
+│   └─ presets.json             前端「模型设置」弹窗可选厂商预设（含 DeepSeek / 百炼 / 智谱 / 硅基 / Ollama）
 ├─ app/
 │   ├─ settings.py              配置装载（dev / local / mixed / dcu）
 │   ├─ client.py                唯一的模型调用层（chat_json / transcribe_chunk）
@@ -68,11 +69,21 @@ python scripts/asr_server.py --backend funasr --port 8000   # 终端 A（本地 
 python scripts/run_server.py --profile local --port 8080    # 终端 B（打开 http://127.0.0.1:8080/）
 ```
 
-运行时依赖见 `requirements.txt`（完整网关与本地 ASR 依赖见 `requirements-asr.txt`）；模型调用已走 `openai` 官方 SDK，结构校验走 `jsonschema`，指标导出走 `prometheus_client`。
+桌面单文件启动与 Windows 打包分发（方案 A：本机 CPU 语音转写 + 应用内填任意 OpenAI 兼容 API Key 或自动检测本机 Ollama）：
+
+```bash
+python scripts/desktop_app.py                               # 源码态一键拉起 ASR + Web + 控制面板
+python scripts/build_windows.py --zip                       # 打包生成 dist/EchoClass/EchoClass.exe 与分发 zip
+python scripts/build_windows.py --bundle-models --zip       # 附带本机缓存的 FunASR ONNX 离线权重一起打包
+```
+
+运行时依赖见 `requirements.txt`（完整网关与本地 ASR 依赖见 `requirements-asr.txt`，桌面打包还需安装 `pyinstaller>=6.10,<7`）；模型调用已走 `openai` 官方 SDK，结构校验走 `jsonschema`，指标导出走 `prometheus_client`。
 
 ### 工作台使用速览
 
-1. **建课与动态热词**：在工作台输入课程标题与术语表（如 `二次函数|顶点式|对称轴|系数`），点击「新建并开始上课」，系统会自动把热词透传至 FunASR 与纠错旁路。
+1. **模型与 API 设置（开箱即用）**：点击右上角「⚙ 模型设置」或状态胶囊即可选择 DeepSeek、阿里云百炼、智谱、硅基流动或自定义 OpenAI 兼容接口并填写 API Key，也可点击「🔍 检测本机 Ollama」免 Key 运行；保存后持久化到 `user_settings.json`（打包版位于 `%LOCALAPPDATA%\EchoClass\user_settings.json`）并实时热生效。
+2. **电脑主机 + 手机扫码同屏（PWA）**：`EchoClass.exe` 默认开放局域网同屏访问（命令行启动可加 `python scripts/run_server.py --lan`，若需手机直接当无线麦可追加 `--https`），在桌面控制面板或网页右上角「📱 手机同屏」扫码即可在手机竖屏三页签（实时字幕 / 核心总结 / 思维导图）实时同步查看，并支持添加到手机主屏幕全屏打开。
+3. **建课与动态热词**：在工作台输入课程标题与术语表（如 `二次函数|顶点式|对称轴|系数`），点击「新建并开始上课」，系统会自动把热词透传至 FunASR 与纠错旁路。
 2. **快慢双轨实时字幕与笔记**：支持浏览器麦克风 `AudioWorklet` 实时收音或上传 WAV 试跑；ASR 识别完成后秒级推送快轨实时字幕，滚动窗口完成后自动更新慢轨纠错与右侧五类结构化笔记，支持高对比主题与三档字号调节。
 3. **课后追问与复习卡片**：在「课后追问 (RAG)」提问可直接点击时间戳引用跳回对应字幕；点击「下课」或生成「复习卡片」时，若笔记尚未整理会自动先补跑语义重构，再生成挖空卡片并支持一键导出 Anki `.apkg`。
 4. **历史记录管理**：支持在课程列表删除历史课程（级联清理音频分段/笔记/问答/卡片）以及清空单课问答记录。

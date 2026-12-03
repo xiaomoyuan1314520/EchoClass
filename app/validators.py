@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -34,7 +35,8 @@ SLICE_RE = re.compile(
 NOT_COVERED_HEAD = "这节课没讲到。"
 PARTIAL_TAIL = "其余部分这节课没讲到。"
 
-SCHEMA_DIR = Path(__file__).resolve().parent.parent / "contracts"
+_SCHEMA_ROOT = Path(getattr(sys, "_MEIPASS", None) or Path(__file__).resolve().parent.parent)
+SCHEMA_DIR = _SCHEMA_ROOT / "contracts"
 PURPOSE_CODES = {
     "notes": "R0",
     "rag": "G0",

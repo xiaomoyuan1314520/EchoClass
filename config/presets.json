@@ -1,0 +1,58 @@
+{
+  "presets": [
+    {
+      "id": "deepseek",
+      "name": "DeepSeek 官方（推荐）",
+      "base_url": "https://api.deepseek.com/v1",
+      "model_name": "deepseek-chat",
+      "requires_key": true,
+      "local": false,
+      "hint": "推荐：高性价比，中文与理科逻辑总结、思维导图表现稳定"
+    },
+    {
+      "id": "dashscope",
+      "name": "阿里云百炼（通义千问）",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "model_name": "qwen-plus",
+      "requires_key": true,
+      "local": false,
+      "hint": "通义千问兼容模式，中文长课结构化输出稳定"
+    },
+    {
+      "id": "zhipu",
+      "name": "智谱 BigModel",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "model_name": "glm-4-flash",
+      "requires_key": true,
+      "local": false,
+      "hint": "响应快，提供免费/低价模型档位"
+    },
+    {
+      "id": "siliconflow",
+      "name": "硅基流动 SiliconFlow",
+      "base_url": "https://api.siliconflow.cn/v1",
+      "model_name": "Qwen/Qwen2.5-7B-Instruct",
+      "requires_key": true,
+      "local": false,
+      "hint": "聚合多家开源模型，兼容 OpenAI 接口"
+    },
+    {
+      "id": "ollama",
+      "name": "本机 Ollama（免费离线）",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "model_name": "qwen2.5:7b-instruct",
+      "requires_key": false,
+      "local": true,
+      "hint": "无需 API Key，需本机已启动 Ollama 并拉取模型"
+    },
+    {
+      "id": "custom",
+      "name": "自定义 OpenAI 兼容接口",
+      "base_url": "",
+      "model_name": "",
+      "requires_key": true,
+      "local": false,
+      "hint": "任意支持 OpenAI /v1/chat/completions 的厂商、中转或校内 vLLM 均可填写"
+    }
+  ]
+}

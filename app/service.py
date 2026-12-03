@@ -45,6 +45,7 @@ class Service:
                  first_window_min_seconds: float = DEFAULT_FIRST_WINDOW_MIN_SECONDS,
                  first_window_max_wait: float = DEFAULT_FIRST_WINDOW_MAX_WAIT) -> None:
         self._llm_client = llm_client
+        self._asr_client = asr_client
         self._collect = collect
         self._scheduler = WindowScheduler(
             llm_client, collect.queue,
@@ -150,9 +151,19 @@ class Service:
         return self._collect.notices()
 
     def healthz(self) -> dict:
+        llm_ep = getattr(self._llm_client, "endpoint", None)
+        asr_ep = getattr(self._asr_client, "endpoint", None)
+        if isinstance(llm_ep, Endpoint) and isinstance(asr_ep, Endpoint):
+            reasons = [
+                reason
+                for reason in (_key_reason("LLM", llm_ep), _key_reason("ASR", asr_ep))
+                if reason
+            ]
+        else:
+            reasons = list(self._reasons)
         return {
-            "degraded": bool(self._reasons),
-            "reason": "; ".join(self._reasons) if self._reasons else None,
+            "degraded": bool(reasons),
+            "reason": "; ".join(reasons) if reasons else None,
             "threads": {thread.name: thread.is_alive() for thread in self._threads},
             "watermark": self._scheduler.watermark,
             "queued_views": self._view_queue.qsize(),

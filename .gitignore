@@ -16,3 +16,13 @@ data/*.db
 data/*.db-wal
 data/*.db-shm
 data/*.apkg
+data/user_settings.json
+data/echoclass.log
+data/*.pem
+data/*.key
+.env
+
+# Windows 桌面打包产物
+dist/
+build/
+*.spec
