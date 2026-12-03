@@ -9,7 +9,7 @@
 
 ## 2. 离线依赖清单
 
-在联网机执行 `pip download -r requirements.txt`，把 wheel 拷入 DCU 内网后离线安装。核心五项：
+在联网机执行 `pip download -r requirements.txt -d wheelhouse`，把 wheel 拷入 DCU 内网后离线安装（`pip install --no-index --find-links wheelhouse -r requirements.txt`）。核心六项：
 
 | 依赖 | 版本范围 | 用途 |
 |---|---|---|
@@ -18,6 +18,9 @@
 | `jieba` | `>=0.42,<1` | RAG 预裁剪中文分词 |
 | `genanki` | `>=0.13,<1` | `.apkg` 导出 |
 | `prometheus_client` | `>=0.20,<1` | 指标文本导出 |
+| `pypinyin` | `>=0.51,<1` | P6 无声调多音字拼音距离校验 |
+
+Web 网关与本地 ASR 壳共用 `requirements-asr.txt` 中的 `fastapi` / `uvicorn` / `websockets` / `python-multipart`；完整工作台启动命令：`python scripts/run_server.py --profile dcu --port 8080`。
 
 分片生成默认采用 **每批 3 条笔记（`CARDS_BATCH_SIZE=3`）** 打包调用并支持单条异常隔离回退，同时通过 `CARDS_BUDGET=120.0s` 共享 `deadline` 与 `stop_event` 封顶全部分片和 `top_up` 轮次（防止最坏情况下长时间失控）；实测 `cards_a` 5 条笔记从旧单条目 `15` 次调用 / `120.03s`（触发预算截断）降至 `11~12` 次 / 约 `85s`、`C error=0`。观测看 `cards_sub_calls_total`（Counter，原 Gauge 语义已修正为单调累计总数，对外指标名不变）、`cards_sub_calls_per_build`（Histogram，单次构建子调用分布，原名 `cards_sub_calls` 因与 Counter family 冲突更名）与 `cards_sub_failed_total`。
 

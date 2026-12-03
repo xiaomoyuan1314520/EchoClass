@@ -156,6 +156,22 @@ def _route_map(app) -> dict[tuple[str, str], object]:
     return mapping
 
 
+def test_static_web_dir_mounts_index_and_worklet() -> None:
+    web_dir = ROOT / "web"
+    assert (web_dir / "index.html").exists()
+    assert (web_dir / "audio-processor.js").exists()
+    assert (web_dir / "styles.css").exists()
+    assert (web_dir / "app.js").exists()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = LessonStore(Path(tmp) / "static.db")
+        manager = LessonManager(_make_settings(), store)
+        app = create_app(_make_settings(), static_dir=web_dir, manager=manager)
+        routes = _route_map(app)
+        resp = routes[("GET", "/")]()
+        assert Path(resp.path) == web_dir / "index.html"
+
+
 def test_parse_glossary_variants() -> None:
     assert parse_glossary("二次函数|顶点式\n对称轴，开口方向,二次函数") == [
         "二次函数", "顶点式", "对称轴", "开口方向"

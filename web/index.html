@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-font="md">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EchoClass · 听障学生课堂实时语义重构工作台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-row">
+      <div class="brand">
+        <h1>EchoClass</h1>
+        <span class="subtitle">实时字幕 · 结构化笔记 · 课后追问 · Anki 卡片</span>
+      </div>
+      <div class="a11y-controls" role="group" aria-label="无障碍显示设置">
+        <div class="seg-toggle" id="fontControl" aria-label="字号选择">
+          <button type="button" data-font="sm">标准字号</button>
+          <button type="button" data-font="md" class="active">大号</button>
+          <button type="button" data-font="lg">特大</button>
+        </div>
+        <button type="button" id="themeToggle" class="btn-outline" aria-pressed="false">高对比深色</button>
+      </div>
+    </div>
+
+    <div class="control-row">
+      <div class="lesson-picker">
+        <label for="lessonSelect">当前课程：</label>
+        <select id="lessonSelect" aria-label="选择课程"></select>
+        <button type="button" id="btnToggleNew" class="btn-outline">+ 新建课程</button>
+      </div>
+
+      <div class="session-actions">
+        <button type="button" id="btnStartMic" class="btn-primary">开始上课（麦克风）</button>
+        <button type="button" id="btnStopLesson" class="btn-danger" disabled>停止下课</button>
+        <label class="btn-outline file-label" title="无需麦克风，直接导入本地 WAV 语音模拟课堂推流">
+          导入 WAV 试跑
+          <input type="file" id="wavFileInput" accept="audio/wav,.wav" hidden />
+        </label>
+      </div>
+
+      <div class="telemetry-bar" aria-live="polite">
+        <span id="healthBadge" class="pill pill-muted">检测服务状态…</span>
+        <span id="wsBadge" class="pill pill-muted">未连接</span>
+        <div class="meter-wrap" title="实时麦克风音量电平（静音或过大一目了然）">
+          <span class="meter-label">收音</span>
+          <div class="meter-track"><div id="micLevelBar" class="meter-fill"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <section id="newLessonDrawer" class="drawer hidden" aria-label="新建课堂设置">
+      <div class="drawer-grid">
+        <div>
+          <label for="inputTitle">课程名称</label>
+          <input id="inputTitle" type="text" value="二次函数专题课" maxlength="60" placeholder="例如：高一数学 · 二次函数" />
+        </div>
+        <div>
+          <label for="inputGlossary">本课术语表 GLOSSARY（换行、逗号或 | 分隔，同步热词与纠错）</label>
+          <textarea id="inputGlossary" rows="2" placeholder="二次函数|顶点式|对称轴|系数|开口方向">二次函数|顶点式|对称轴|系数|开口方向</textarea>
+        </div>
+        <div class="drawer-side">
+          <label class="checkbox-row">
+            <input type="checkbox" id="inputCorrection" checked />
+            <span>启用并行 ASR 错字纠正旁路</span>
+          </label>
+          <div class="drawer-btns">
+            <button type="button" id="btnCreateOnly" class="btn-primary">创建课堂并进入</button>
+            <button type="button" id="btnCancelNew" class="btn-outline">收起</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </header>
+
+  <main class="workspace">
+    <div id="bannerContainer" class="banners" aria-live="assertive"></div>
+
+    <nav class="tab-bar" role="tablist" aria-label="学习阶段切换">
+      <button type="button" role="tab" class="tab-btn active" data-tab="live" aria-selected="true">
+        1. 课中实时字幕与笔记
+      </button>
+      <button type="button" role="tab" class="tab-btn" data-tab="rag" aria-selected="false">
+        2. 课后追问 (RAG)
+      </button>
+      <button type="button" role="tab" class="tab-btn" data-tab="cards" aria-selected="false">
+        3. 复习卡片与 Anki 导出
+      </button>
+    </nav>
+
+    <!-- Tab 1: 课中实时 -->
+    <section id="tab-live" class="tab-panel active">
+      <div class="live-grid">
+        <article class="panel subtitle-panel">
+          <div class="panel-head">
+            <h2>实时字幕时间轴 <span id="segCount" class="count-badge">0 段</span></h2>
+            <div class="panel-tools">
+              <div class="seg-toggle" id="subtitleMode">
+                <button type="button" data-mode="display" class="active">纠错展示</button>
+                <button type="button" data-mode="raw">原始转写</button>
+              </div>
+            </div>
+          </div>
+          <div id="subtitleScroll" class="scroll-area">
+            <div id="subtitleList" class="subtitle-list">
+              <div class="empty-state">新建或选择一个课程后，点击「开始上课（麦克风）」或「导入 WAV 试跑」即可开始实时转写与语义重构。</div>
+            </div>
+          </div>
+          <button type="button" id="btnJumpLatest" class="jump-latest hidden">↓ 回到最新字幕</button>
+        </article>
+
+        <article class="panel notes-panel">
+          <div class="panel-head">
+            <h2>结构化笔记 <span id="winCount" class="count-badge">0 窗</span></h2>
+            <div class="panel-tools">
+              <div class="seg-toggle" id="notesFilter">
+                <button type="button" data-filter="all" class="active">全部五类</button>
+                <button type="button" data-filter="important">重点 + 必考</button>
+                <button type="button" data-filter="todos">只看作业</button>
+              </div>
+            </div>
+          </div>
+          <div id="notesScroll" class="scroll-area">
+            <div id="notesList" class="notes-list">
+              <div class="empty-state">等待首窗语义重构完成（约收集 2 段或 8 秒连续语音后触发首窗，之后每 30 秒滚动推进）。</div>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Tab 2: 课后追问 RAG -->
+    <section id="tab-rag" class="tab-panel">
+      <div class="panel rag-panel">
+        <div class="panel-head">
+          <h2>基于本课纠错后转写切片与笔记追问</h2>
+          <span class="meta-hint">所有回答严格溯源课堂时间段，点击引用可回跳字幕</span>
+        </div>
+        <form id="ragForm" class="rag-form">
+          <input id="ragInput" type="text" placeholder="例如：系数 a 对开口方向有什么影响？这节课作业是什么？" required maxlength="400" />
+          <button type="submit" id="btnAsk" class="btn-primary">发送追问</button>
+        </form>
+        <div id="ragHistory" class="rag-history">
+          <div class="empty-state">还没有课后追问记录，输入问题开始提问吧。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3: 复习卡片 & Anki -->
+    <section id="tab-cards" class="tab-panel">
+      <div class="panel cards-panel">
+        <div class="panel-head">
+          <h2>整课复习卡片与 Anki 导出</h2>
+          <div class="panel-tools">
+            <div class="seg-toggle" id="cardDiffFilter">
+              <button type="button" data-diff="all" class="active">全部难度</button>
+              <button type="button" data-diff="easy">简单</button>
+              <button type="button" data-diff="medium">中等</button>
+              <button type="button" data-diff="hard">困难</button>
+            </div>
+            <button type="button" id="btnGenCards" class="btn-primary">生成复习卡片</button>
+            <button type="button" id="btnExportAnki" class="btn-outline" disabled>导出 Anki (.apkg)</button>
+          </div>
+        </div>
+        <div id="cardsStatus" class="cards-status"></div>
+        <div id="cardsGrid" class="cards-grid">
+          <div class="empty-state">下课后点击「生成复习卡片」，将根据本课结构化笔记分批生成 10~20 张记忆卡片，支持挖空练习与 Anki 导出。</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

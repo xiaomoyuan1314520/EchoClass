@@ -1,7 +1,6 @@
 # EchoClass · 提示词与调用契约
 
-面向听障学生的课堂实时语义重构系统。本仓库包含**提示词层 + 调用契约 + 校验器 + ASR 采集层 + 窗口调度层**，
-不含前端渲染实现（由后续开发接手）。
+面向听障学生的课堂实时语义重构系统。本仓库包含**提示词层 + 调用契约 + 校验器 + ASR 采集层 + 窗口调度层 + Web 服务网关 + 无障碍前端工作台**。
 
 ```
 EchoClass/
@@ -46,10 +45,17 @@ DCU 离线环境需要预下载 `openai` / `jsonschema` / `jieba` / `genanki` / 
 - 只调 `pipeline.recon_window / answer_question / build_cards`；
 - Key 缺失时抛 `DegradedMode`，`pipeline` 把它转成 `PipelineResult.message` 的直接展示文案，不抛崩、不静默。
 
-## 跑测试
+## 跑测试与启动完整工作台
 
 ```bash
 python tests/run_all.py          # 全部通过才算可交付
+```
+
+一键体验完整课堂工作台（local / mixed / dcu）：
+
+```bash
+python scripts/asr_server.py --backend funasr --port 8000   # 终端 A（本地 ASR）
+python scripts/run_server.py --profile local --port 8080    # 终端 B（打开 http://127.0.0.1:8080/）
 ```
 
 运行时依赖见 `requirements.txt`；模型调用已走 `openai` 官方 SDK，结构校验走 `jsonschema`，指标导出走 `prometheus_client`。
@@ -93,7 +99,8 @@ ECHOCLASS_PROFILE=dev python scripts/smoke_live.py --live
 2. ~~**窗口调度**：每 30 秒取尾部窗口，调 `pipeline.recon_window`，把 `PipelineResult.data` 直推前端；
    `ok=False` 时用 `PipelineResult.message` 做降级横幅。~~
    已完成：`app/scheduler.py` 的 `tick(now_ts, force=False)` 按节拍返回窗口；按 `Segment.seq` 升序取前缀，任一时间/字数预算先到即停，窗口边界仍取选中段 min start / max end。`watermark` 成功才推进；连续失败达到 3 次且字符积压超 3 倍预算才丢最新窗口之前的前缀，`dropped_segments` 暴露丢弃内容；正常积压逐窗排空，空 tick 不占节拍。`PipelineResult.reason` 映射 `Banner.level`，`report.errors` 写入 200 条有界日志。`compose_rag_input` 与 `compose_window_input` 已统一省略空/未知说话人前缀。
-3. **前端渲染**：按 schema 渲染五类卡片；`coverage` 与 `prequestion.basis` 可直接驱动 UI 状态。
+3. ~~**前端渲染**：按 schema 渲染五类卡片；`coverage` 与 `prequestion.basis` 可直接驱动 UI 状态。~~
+   已完成：零构建原生无障碍工作台位于 `web/`（`index.html` / `styles.css` / `app.js` / `audio-processor.js`），由 `app/web.py` + `scripts/run_server.py` 托管；支持浏览器麦克风 `AudioWorklet`（16kHz PCM + 实时音量电平条）或 WAV 试跑、抗噪自适应 VAD、高对比主题与字号调节、实时纠错/原文双栏字幕、evidence 点击回跳、课后 RAG 追问与挖空卡片 `.apkg` 导出，跨窗持久化由标准库 `sqlite3` (`app/store.py`) 支撑。
 4. ~~**RAG 检索**：`slices` 超过 60 条或 6000 字时按提示词【检索裁剪规则】在服务端预裁剪，
    把裁剪结果作为 `slices` 传入 `pipeline.answer_question`（提示词内的裁剪规则是兜底，不是主路径）。~~
    已完成：`app/retrieval.py` 的 `select_slices(question, notes, slices)` 是纯函数，按 jieba 分词做字面重叠，严格对齐提示词 1~5 步；`RetrievalResult` 暴露 `selected` 与 `debug(matched_notes / matched_slice_ids / total_slices / total_chars / kept_chars / bypass)`，服务端预裁剪永不交空集：零命中走 L1 单字动作词宽松召回与 L2 最近/字符共现降级；`not_found` 仅用于观测与 debug，prompts/02 规则 5 的 not_covered 由模型依据切片内容自行判断。`jieba` 在模块导入时预热一次，首个请求不再承担建词典开销。`pipeline.answer_question(..., pretrim=True)` 默认先裁剪再拼 `compose_rag_input`，裁剪逻辑不写在 pipeline 内。引入 `jieba>=0.42,<1` 是因为它是社区成熟中文分词方案，避免自造 tokenizer；DCU 需预下载 wheel。
@@ -120,6 +127,7 @@ ECHOCLASS_PROFILE=dev python scripts/smoke_live.py --live
 - `validators.py` 的跨字段规则：evidence 子串命中、时间戳来源、id 序列、覆盖度一致性等 schema 表达不了，只能自研。
 - `app/scheduler.py` / `asr.py`：节拍、水位线、去重、积压淘汰是业务编排，没有现成替代。
 - `app/correction.py`：按 GLOSSARY / 上下文锚点分类、无锚建议后缀渲染与 notes evidence 展示映射属于产品特定旁路规则，无现成通用库。
+- `app/store.py` / `app/web.py`：复用 Python 标准库 `sqlite3` 与已装 `fastapi` / `uvicorn` 做轻量会话落盘与 WebSocket 转发，不引入重量级 ORM，整课跨窗去重与重编号 (`merge_lesson_notes`) 为 EchoClass 契约特定编排。
 - viewmodel / TS 类型：已由 schema 生成，不自研；`contracts/index.d.ts` 是交付产物，改 schema 后重跑 `node scripts/gen_types.mjs`。
 
 ## 已知取舍

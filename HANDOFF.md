@@ -1,7 +1,7 @@
 # HANDOFF · EchoClass 项目状态快照
 
 > 用途：压缩上下文用。新会话只要读这一份 + `AGENTS.md`，就能接着干。
-> 更新时间：2026-12-03（自治全量收尾 8/8 全部完成：20 套件 / 126 用例全绿，待最终验收汇报）
+> 更新时间：2026-12-03（里程碑 A 完整闭环 MVP 第 32~35 条落地：SQLite 存储、FastAPI/WS 网关、抗噪 VAD 与无障碍前端）
 
 ## 1. 项目是什么
 
@@ -9,17 +9,18 @@
 本仓库交付：**提示词层 + 调用契约 + 校验器 + 业务编排**，不含前端 UI、不含真实麦克风驱动。
 最终交付形态是 **DCU 本地部署（vLLM + 本地 ASR）**，开发期可用云端或本机 Ollama。
 
-## 2. 仓库结构（E:\EchoClass，20 个测试套件 / 126 个用例全绿）
+## 2. 仓库结构（E:\EchoClass，22 个测试套件 / 135 个用例全绿）
 
 ```
 prompts/    01 语义重构 / 02 RAG 追问 / 03 复习卡片 / 04 ASR 纠错 ← 只读，单一真相源
 contracts/  *.schema.json（由 prompts 抽取生成）+ index.d.ts（由 schema 生成）
 app/        settings client payload prompts validators pipeline correction
-            asr audio_source scheduler retrieval anki metrics service
+            asr audio_source scheduler retrieval anki metrics service store web
 config/     dev.json（云端+环境变量） local.json（Ollama+FunASR） mixed.json（FunASR+云端LLM） dcu.json（vLLM+FunASR）
-scripts/    asr_server.py gen_tts_fixtures.py eval_asr.py eval_correction.py
-            e2e_audio.py smoke_live.py extract_schemas.py gen_types.mjs
-tests/      20 个套件（含 test_correction.py 与 A8 test_error_warn_coverage.py 全码覆盖）
+scripts/    asr_server.py run_server.py gen_tts_fixtures.py eval_asr.py
+            eval_correction.py e2e_audio.py smoke_live.py extract_schemas.py gen_types.mjs
+web/        index.html styles.css app.js audio-processor.js（零构建听障无障碍工作台）
+tests/      22 个套件（含 test_store / test_web / test_correction / A8 全码覆盖）
 DELIVERY.md 迁移 checklist / 离线 wheel / 线程模型 / 已知限制 / ASR 契约实测
 AGENTS.md   开发约定（红线 7 条，含"先找现成的"）
 NEXT_STEPS.md 第一阶段审计与 B1~B6 优化任务书
@@ -56,7 +57,11 @@ requirements-asr.txt ASR 服务与评测依赖（解决 A4）
 | 28 A8 全码测试覆盖 | `03d3bbe`：新增 `tests/test_error_warn_coverage.py` 并注册到 `tests/run_all.py`，精准触发未测的 12 Error 码（`R0, R3, R9, G0, G2, G6, G8, G11, C2, C3, C11, C12`）与 5 Warn 码（`R1, R9, G1, G4, G6`），并通过 AST + Hook 断言 Error/Warn 100% 覆盖 |
 | 29 B2 混合 Profile | `9f4fd4a`：新增 `config/mixed.json`（本地 FunASR + 云端 `DASHSCOPE_API_KEY`），扩展 `settings.PROFILES` 与 `smoke_live.py --profile`，新增无 Key `DegradedMode` 降级单测并跑通 `smoke_live --profile mixed` dry-run |
 | 30 B5 观测与告警 | `16d79e4`：在 `DELIVERY.md` 新增第 7 节（FastAPI / WSGI `/metrics` 挂载样例与窗口失败率、丢段比例、降级/ASR 空转三条可复制 Prometheus YAML 告警规则） |
-| 31 B6 前端最小样例 | 本批：新增 `examples/sample_window_view.json`（已通过 Draft7 schema 校验）与零构建静态页面 `examples/viewer.html`（严格对齐 `contracts/index.d.ts`，展示五类笔记、横幅、`原文〔建议：to〕` 高亮与原文/纠错切换），同步说明至 `README.md` |
+| 31 B6 前端最小样例 | `9354e9f`：新增 `examples/sample_window_view.json` 与静态预览页面 `examples/viewer.html` |
+| 32 课程持久化与整课聚合 | `c7d5c68`：新增 `app/store.py`（标准库 `sqlite3` WAL 模式、`merge_lesson_notes` 跨窗重编号去重、`build_lesson_slices`）并扩展 `Service.stop(flush=True)` / `segments()` / `tests/test_store.py` |
+| 33 WebSocket 网关与动态热词 | `f96a39a`：`client.py` / `asr.py` / `asr_server.py` 支持动态 `prompt` 热词合并透传；新增 `app/web.py`、`scripts/run_server.py`、`tests/test_web.py` |
+| 34 教室抗噪自适应 VAD | `f1a4761`：`app/audio_source.py` 支持 `adaptive=True` RMS 动态底噪判定与外部 `vad_fn` 钩子；新增 `web/audio-processor.js` 16kHz PCM 重采样 Worklet |
+| 35 无障碍完整前端工作台 | 本批：新增 `web/index.html`、`web/styles.css`、`web/app.js`（麦克风实时收音/WAV 试跑、实时音量电平条、高对比深浅主题、字号调节、双栏字幕与笔记回跳、RAG 追问、挖空卡片与 `.apkg` 下载）并完成 HTTP 活体联调 |
 
 ## 5. B1 实测对比硬数据（2026-12-02）
 
