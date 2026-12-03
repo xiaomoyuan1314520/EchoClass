@@ -91,4 +91,96 @@ python scripts/e2e_audio.py --profile local                 # 终端 B
 
 实测（34.0s 拼接音频，`VadConfig(min_chunk=2.0, max_chunk=6.0, silence_run=0.4)`）：ASR 转写 **1.5s** + 7B LLM 重构 **10.3s** = **11.8s / 30s 窗口**（余量 **18.2s**），`errors=0, warnings=2(R8)`，Ollama 加载 7B 后显存 `5084 / 8151 MiB`（FunASR 未占用任何额外显存）。
 
+## 7. 观测挂载与 Prometheus 告警规则
+
+核心包不在内部起监听端口，部署层直接挂载 `service.export_metrics()`（内部调用 `MetricsRecorder.render()`）即可接入 Prometheus。
+
+### 7.1 `/metrics` 挂载样例（可直接复制）
+
+**FastAPI 挂载：**
+
+```python
+from fastapi import FastAPI, Response
+from prometheus_client import CONTENT_TYPE_LATEST
+
+def mount_observability(api: FastAPI, service) -> None:
+    @api.get("/metrics")
+    def metrics() -> Response:
+        return Response(content=service.export_metrics(), media_type=CONTENT_TYPE_LATEST)
+
+    @api.get("/healthz")
+    def healthz() -> dict:
+        return service.healthz()
+```
+
+**标准 WSGI 挂载（可直接由 gunicorn / uwsgi 托管）：**
+
+```python
+from prometheus_client import CONTENT_TYPE_LATEST
+
+def make_wsgi_app(service):
+    def app(environ, start_response):
+        if environ.get("PATH_INFO") == "/metrics":
+            body = service.export_metrics().encode("utf-8")
+            start_response("200 OK", [("Content-Type", CONTENT_TYPE_LATEST),
+                                      ("Content-Length", str(len(body)))])
+            return [body]
+        start_response("404 Not Found", [("Content-Type", "text/plain; charset=utf-8")])
+        return [b"not found"]
+    return app
+```
+
+### 7.2 三条可落地 Prometheus 告警规则（含阈值）
+
+```yaml
+groups:
+  - name: echoclass-realtime-alerts
+    rules:
+      # 1. 窗口失败率过高（含 api_error / invalid / degraded）
+      - alert: EchoClassWindowFailureRateHigh
+        expr: |
+          sum(rate(windows_total{result!="ok"}[5m]))
+          / clamp_min(sum(rate(windows_total[5m])), 1e-9) > 0.10
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "EchoClass 5 分钟窗口失败率超过 10%"
+          description: "排查 validation_errors_total{code}、模型服务健康状态与 A7 预算超时情况。"
+
+      # 2. 积压淘汰 / dropped_segments 比例过高
+      - alert: EchoClassDroppedSegmentsHigh
+        expr: |
+          (
+            sum(rate(segments_dropped_total[5m]))
+            / clamp_min(sum(rate(segments_consumed_total[5m])) + sum(rate(segments_dropped_total[5m])), 1e-9)
+            > 0.05
+          )
+          or increase(forced_advances_total[5m]) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "EchoClass 积压丢段比例 > 5% 或触发强制推进水位线"
+          description: "连续失败且字符积压超 3x 触发了 _force_advance，听障学生字幕出现断档，需立即检查 LLM 可用性。"
+
+      # 3. 服务降级 / ASR 停滞空转告警（含纠错旁路健康观测参考）
+      - alert: EchoClassServiceDegradedOrASRIdle
+        expr: |
+          increase(windows_total{result="degraded"}[5m]) > 0
+          or (
+            sum(increase(windows_total[5m])) > 0
+            and sum(increase(segments_consumed_total[5m])) == 0
+          )
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "EchoClass 处于降级模式或 5 分钟内无有效消费片段（ASR 空转）"
+          description: "检查 /healthz degraded 原因（如缺 Key）、ASR 8000 端口连通性与音频输入帧；旁路纠错可另设 correction_total{result!=\"ok\"} 观测（静默降级不阻断主链）。"
+```
+
+- 附指标基线参考：纠错旁路静默失败率 `rate(correction_total{result!="ok"}[5m]) / clamp_min(rate(correction_total[5m]), 1e-9)` 建议预警线 `> 0.20`；ASR 去重比例 `deduped / received > 0.35` 时升级增量适配器。
+
+
 
