@@ -24,6 +24,7 @@ import test_e2e_smoke  # noqa: E402
 import test_error_warn_coverage  # noqa: E402
 import test_live_rules  # noqa: E402
 import test_metrics  # noqa: E402
+import test_mindmap  # noqa: E402
 import test_privacy  # noqa: E402
 import test_retrieval  # noqa: E402
 import test_scheduler  # noqa: E402
@@ -40,7 +41,7 @@ def main() -> int:
                 + test_card_normalization.main() + test_cards_sharded.main()
                 + test_correction.main()
                 + test_live_rules.main() + test_retrieval.main()
-                + test_anki.main() + test_metrics.main() + test_privacy.main()
+                + test_anki.main() + test_metrics.main() + test_mindmap.main() + test_privacy.main()
                 + test_deadlines.main()
                 + test_service.main() + test_store.main() + test_schemas.main()
                 + test_validator_regressions.main() + test_types.main()

@@ -270,6 +270,13 @@ class LessonStore:
                     updated_at REAL NOT NULL,
                     FOREIGN KEY (lesson_id) REFERENCES lessons(lesson_id) ON DELETE CASCADE
                 );
+                CREATE TABLE IF NOT EXISTS mindmap_cache (
+                    lesson_id TEXT PRIMARY KEY,
+                    mindmap_json TEXT NOT NULL,
+                    segment_count INTEGER NOT NULL DEFAULT 0,
+                    updated_at REAL NOT NULL,
+                    FOREIGN KEY (lesson_id) REFERENCES lessons(lesson_id) ON DELETE CASCADE
+                );
                 """
             )
 
@@ -499,6 +506,45 @@ class LessonStore:
             "updated_at": row["updated_at"],
         }
 
+    def save_mindmap(self, lesson_id: str, data: dict, segment_count: int) -> dict:
+        now = time.time()
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute(
+                """
+                INSERT INTO mindmap_cache(lesson_id, mindmap_json, segment_count, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(lesson_id) DO UPDATE SET
+                    mindmap_json = excluded.mindmap_json,
+                    segment_count = excluded.segment_count,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    lesson_id,
+                    json.dumps(data, ensure_ascii=False),
+                    int(segment_count),
+                    now,
+                ),
+            )
+        return {
+            "data": data,
+            "segment_count": int(segment_count),
+            "updated_at": now,
+        }
+
+    def get_mindmap(self, lesson_id: str) -> dict | None:
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT mindmap_json, segment_count, updated_at FROM mindmap_cache WHERE lesson_id = ?",
+                (lesson_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "data": json.loads(row["mindmap_json"]),
+            "segment_count": int(row["segment_count"] or 0),
+            "updated_at": float(row["updated_at"]),
+        }
+
     def clear_qa_history(self, lesson_id: str) -> int:
         """清空单节课的课后追问历史，返回删除条数。"""
         with self._lock, closing(self._connect()) as conn, conn:
@@ -506,7 +552,8 @@ class LessonStore:
             return int(cur.rowcount or 0)
 
     def delete_lesson(self, lesson_id: str) -> bool:
-        """删除课程及其关联窗口、转写片段、问答与卡片缓存。"""
+        """删除课程及其关联窗口、转写片段、问答、导图与卡片缓存。"""
         with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM mindmap_cache WHERE lesson_id = ?", (lesson_id,))
             cur = conn.execute("DELETE FROM lessons WHERE lesson_id = ?", (lesson_id,))
             return bool(cur.rowcount and cur.rowcount > 0)

@@ -146,6 +146,7 @@ ECHOCLASS_PROFILE=dev python scripts/smoke_live.py --live
 - `app/scheduler.py` / `asr.py`：节拍、水位线、去重、积压淘汰是业务编排，没有现成替代。
 - `app/correction.py`：按 GLOSSARY / 上下文锚点分类、无锚建议后缀渲染与 notes evidence 展示映射属于产品特定旁路规则，无现成通用库。
 - `app/store.py` / `app/web.py`：复用 Python 标准库 `sqlite3` 与已装 `fastapi` / `uvicorn` 做轻量会话落盘与 WebSocket 转发，不引入重量级 ORM，整课跨窗去重与重编号 (`merge_lesson_notes`) 为 EchoClass 契约特定编排。
+- `app/mindmap.py`：整课连续转写上下文去噪拼接、时间戳边界裁剪与 2~3 层主题结构树清洗属于 EchoClass 课堂导图特定编排，底层模型调用统一复用 `OpenAIClient.chat_json`，前端导出与渲染采用离线原生 SVG，无外部 CDN 依赖。
 - viewmodel / TS 类型：已由 schema 生成，不自研；`contracts/index.d.ts` 是交付产物，改 schema 后重跑 `node scripts/gen_types.mjs`。
 
 ## 已知取舍

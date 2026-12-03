@@ -358,6 +358,67 @@ def test_missing_key_healthz_and_ask_degrade_cleanly() -> None:
         assert bad_anki.status_code == 400
 
 
+def test_mindmap_endpoint_caches_and_deletes_cleanly() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = LessonStore(Path(tmp) / "mindmap.db")
+
+        class _MindmapLLM:
+            def chat_json(self, system_prompt: str, user_content: str, opts=None) -> dict:
+                assert "TRANSCRIPT:" in user_content
+                return {
+                    "title": "函数单调性与凹凸性",
+                    "branches": [
+                        {
+                            "label": "定理一：单调性判定",
+                            "kind": "theorem",
+                            "start_ts": 0.0,
+                            "end_ts": 10.0,
+                            "children": [
+                                {
+                                    "label": "闭区间连续、开区间可导且导数非负则递增",
+                                    "start_ts": 0.0,
+                                    "end_ts": 10.0,
+                                    "children": [{"label": "等号仅在有限点处成立", "start_ts": 5.0, "end_ts": 10.0}],
+                                }
+                            ],
+                        }
+                    ],
+                }
+
+        manager = LessonManager(
+            _make_settings(),
+            store,
+            llm_client=_MindmapLLM(),
+            asr_client=_MindmapLLM(),
+        )
+        app = create_app(_make_settings(), manager=manager)
+        routes = _route_map(app)
+
+        events: list[dict] = []
+        lesson = store.create_lesson("高数测试", glossary=["函数极限"])
+        lid = lesson["lesson_id"]
+        unsub = manager.subscribe(lid, events.append)
+        try:
+            store.upsert_segments(lid, [
+                Segment(seq=1, chunk_id="c1", start_ts=0.0, end_ts=5.0, speaker="", text="设函数在闭区间连续且可导", fingerprint="seg1"),
+                Segment(seq=2, chunk_id="c2", start_ts=5.0, end_ts=10.0, speaker="", text="导数大于等于零且仅有限点为零", fingerprint="seg2"),
+            ])
+            resp = routes[("POST", "/api/lessons/{lesson_id}/mindmap")](lid)
+            assert resp["ok"] is True and resp["reason"] == "ok"
+            assert resp["mindmap"]["segment_count"] == 2
+            assert resp["mindmap"]["data"]["branches"][0]["kind"] == "theorem"
+            assert any(ev.get("type") == "mindmap" for ev in events)
+
+            detail = routes[("GET", "/api/lessons/{lesson_id}")](lid)
+            assert detail["mindmap"]["data"]["title"] == "函数单调性与凹凸性"
+
+            deleted = routes[("DELETE", "/api/lessons/{lesson_id}")](lid)
+            assert deleted["deleted"] is True
+            assert store.get_mindmap(lid) is None
+        finally:
+            unsub()
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

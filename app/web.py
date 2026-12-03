@@ -21,6 +21,7 @@ from prometheus_client import CONTENT_TYPE_LATEST
 from pydantic import BaseModel, Field
 
 from . import anki, pipeline
+from . import mindmap as mindmap_mod
 from .audio_source import AudioSource, VadConfig
 from .client import OpenAIClient, build_clients
 from .metrics import MetricsRecorder
@@ -97,6 +98,7 @@ class LessonManager:
         self._last_metrics = MetricsRecorder()
         self._subscribers: dict[str, set[tuple[asyncio.AbstractEventLoop | None, Callable[[dict], None]]]] = {}
         self._card_jobs: dict[str, dict[str, Any]] = {}
+        self._mindmap_inflight: set[str] = set()
 
     @property
     def store(self) -> LessonStore:
@@ -303,6 +305,7 @@ class LessonManager:
             "qa_history": qa_history,
             "cards": cards,
             "card_job": card_job,
+            "mindmap": self._store.get_mindmap(lesson_id),
         }
 
     def ask_question(self, lesson_id: str, question: str) -> dict:
@@ -330,6 +333,36 @@ class LessonManager:
         entry["reason"] = result.reason
         entry["warnings"] = result.report.warning_summary()
         return entry
+
+    def generate_mindmap(self, lesson_id: str) -> dict:
+        """结合整课连续转写与已有笔记，调用大模型整理逻辑思维导图并缓存。"""
+        lesson = self._store.get_lesson(lesson_id)
+        if lesson is None:
+            raise KeyError(lesson_id)
+        self.sync_live_segments(lesson_id)
+        segments = self._store.get_segments(lesson_id)
+        notes = self._store.get_merged_notes(lesson_id)
+        cached = self._store.get_mindmap(lesson_id)
+        with self._lock:
+            if lesson_id in self._mindmap_inflight:
+                return {"ok": True, "reason": "busy", "message": "导图正在生成中", "mindmap": cached}
+            self._mindmap_inflight.add(lesson_id)
+        try:
+            res = mindmap_mod.generate_mindmap(
+                self._llm_client,
+                lesson["title"],
+                segments,
+                notes=notes,
+                glossary=lesson.get("glossary") or (),
+            )
+            if res.ok and res.data is not None:
+                saved = self._store.save_mindmap(lesson_id, res.data, res.segment_count)
+                self._broadcast(lesson_id, {"type": "mindmap", "lesson_id": lesson_id, "mindmap": saved})
+                return {"ok": True, "reason": "ok", "message": None, "mindmap": saved}
+            return {"ok": False, "reason": res.reason, "message": res.message, "mindmap": cached}
+        finally:
+            with self._lock:
+                self._mindmap_inflight.discard(lesson_id)
 
     def reconstruct_lesson(self, lesson_id: str) -> dict:
         """对整课已转写片段按窗口预算离线补做结构化笔记重构。"""
@@ -634,6 +667,13 @@ def create_app(
     def reconstruct_lesson(lesson_id: str) -> dict:
         try:
             return manager.reconstruct_lesson(lesson_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="课程不存在") from None
+
+    @api.post("/api/lessons/{lesson_id}/mindmap")
+    def build_mindmap(lesson_id: str) -> dict:
+        try:
+            return manager.generate_mindmap(lesson_id)
         except KeyError:
             raise HTTPException(status_code=404, detail="课程不存在") from None
 

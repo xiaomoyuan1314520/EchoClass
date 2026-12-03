@@ -45,6 +45,8 @@ const state = {
   workletNode: null,
   wavAbort: false,
   cardPollTimer: null,
+  mindmapCache: null,
+  mindmapBusy: false,
   mindmapSeenIds: new Set(),
   mindmapZoom: 1,
   mindmapCountdown: 10,
@@ -291,10 +293,14 @@ function mindmapPalette() {
       muted: "#cbd5e1",
       border: "#334155",
       root:        { fill: "#1e3a8a", stroke: "#60a5fa", ink: "#f8fafc", edge: "#60a5fa" },
+      concept:     { fill: "#172554", stroke: "#3b82f6", ink: "#dbeafe", edge: "#60a5fa" },
       key_points:  { fill: "#172554", stroke: "#3b82f6", ink: "#dbeafe", edge: "#60a5fa" },
+      theorem:     { fill: "#2e1065", stroke: "#a78bfa", ink: "#ede9fe", edge: "#a78bfa" },
       definitions: { fill: "#2e1065", stroke: "#a78bfa", ink: "#ede9fe", edge: "#a78bfa" },
       emphasis:    { fill: "#451a03", stroke: "#f59e0b", ink: "#fef3c7", edge: "#fbbf24" },
+      todo:        { fill: "#052e16", stroke: "#34d399", ink: "#dcfce7", edge: "#34d399" },
       todos:       { fill: "#052e16", stroke: "#34d399", ink: "#dcfce7", edge: "#34d399" },
+      formula:     { fill: "#083344", stroke: "#22d3ee", ink: "#cffafe", edge: "#22d3ee" },
       prequestion: { fill: "#083344", stroke: "#22d3ee", ink: "#cffafe", edge: "#22d3ee" },
       live:        { fill: "#1e293b", stroke: "#94a3b8", ink: "#e2e8f0", edge: "#94a3b8" },
     };
@@ -305,19 +311,66 @@ function mindmapPalette() {
     muted: "#475467",
     border: "#d0d5dd",
     root:        { fill: "#0b5fff", stroke: "#0b5fff", ink: "#ffffff", edge: "#0b5fff" },
+    concept:     { fill: "#eff6ff", stroke: "#2563eb", ink: "#1e3a8a", edge: "#3b82f6" },
     key_points:  { fill: "#eff6ff", stroke: "#2563eb", ink: "#1e3a8a", edge: "#3b82f6" },
+    theorem:     { fill: "#f5f3ff", stroke: "#7c3aed", ink: "#4c1d95", edge: "#8b5cf6" },
     definitions: { fill: "#f5f3ff", stroke: "#7c3aed", ink: "#4c1d95", edge: "#8b5cf6" },
     emphasis:    { fill: "#fffbeb", stroke: "#d97706", ink: "#78350f", edge: "#f59e0b" },
+    todo:        { fill: "#ecfdf5", stroke: "#059669", ink: "#064e3b", edge: "#10b981" },
     todos:       { fill: "#ecfdf5", stroke: "#059669", ink: "#064e3b", edge: "#10b981" },
+    formula:     { fill: "#ecfeff", stroke: "#0891b2", ink: "#164e63", edge: "#06b6d4" },
     prequestion: { fill: "#ecfeff", stroke: "#0891b2", ink: "#164e63", edge: "#06b6d4" },
     live:        { fill: "#f8fafc", stroke: "#64748b", ink: "#334155", edge: "#94a3b8" },
   };
 }
 
 function buildMindmapTree() {
+  const ai = state.mindmapCache && state.mindmapCache.data;
+  if (ai && Array.isArray(ai.branches) && ai.branches.length) {
+    const title = ai.title || (state.currentLesson && state.currentLesson.title) || "本节课堂";
+    const root = { id: "ai:root", label: title, kind: "root", depth: 0, children: [] };
+    ai.branches.forEach((br, bi) => {
+      const kind = br.kind || "concept";
+      const brNode = {
+        id: `ai:b:${bi}:${String(br.label || "").slice(0, 16)}`,
+        label: String(br.label || ""),
+        kind,
+        depth: 1,
+        start_ts: br.start_ts,
+        end_ts: br.end_ts,
+        children: [],
+      };
+      for (const [ci, ch] of (br.children || []).entries()) {
+        const chNode = {
+          id: `ai:c:${bi}:${ci}:${String(ch.label || "").slice(0, 18)}`,
+          label: String(ch.label || ""),
+          kind,
+          depth: 2,
+          start_ts: ch.start_ts,
+          end_ts: ch.end_ts,
+          children: [],
+        };
+        for (const [li, lf] of (ch.children || []).entries()) {
+          chNode.children.push({
+            id: `ai:l:${bi}:${ci}:${li}:${String(lf.label || "").slice(0, 14)}`,
+            label: String(lf.label || ""),
+            kind,
+            depth: 3,
+            start_ts: lf.start_ts,
+            end_ts: lf.end_ts,
+            children: [],
+          });
+        }
+        brNode.children.push(chNode);
+      }
+      root.children.push(brNode);
+    });
+    return root;
+  }
+
+  // 尚无整课 AI 导图时，仅使用已校验通过的结构化总结兜底（绝不堆砌原始 ASR 碎句）
   const title = (state.currentLesson && state.currentLesson.title) || "本节课堂";
   const root = { id: "root", label: title, kind: "root", depth: 0, children: [] };
-
   const dedup = {
     key_points: new Map(),
     definitions: new Map(),
@@ -326,15 +379,12 @@ function buildMindmapTree() {
     prequestion: new Map(),
   };
 
-  let coveredSeq = 0;
   for (const view of state.windowViews || []) {
     if (!view) continue;
     const src = (state.subtitleMode === "display" && view.display_data) ? view.display_data : view.data;
     if (!src) continue;
-    let hasItem = false;
     for (const [cat] of CATEGORIES) {
       for (const item of src[cat] || []) {
-        hasItem = true;
         const rawLabel = cat === "definitions"
           ? `${item.term || ""}：${item.statement || ""}`
           : String(item.text || "");
@@ -342,9 +392,6 @@ function buildMindmapTree() {
         if (!key || dedup[cat].has(key)) continue;
         dedup[cat].set(key, { item, rawLabel });
       }
-    }
-    if (hasItem && Array.isArray(view.seq_range) && view.seq_range.length === 2) {
-      coveredSeq = Math.max(coveredSeq, Number(view.seq_range[1] || 0));
     }
   }
 
@@ -378,80 +425,10 @@ function buildMindmapTree() {
           end_ts: item.end_ts,
           children: [],
         });
-      } else if (cat === "key_points" && Array.isArray(item.keywords)) {
-        for (const kw of item.keywords.slice(0, 4)) {
-          const clean = String(kw || "").trim();
-          if (!clean) continue;
-          node.children.push({
-            id: `${node.id}:kw:${clean}`,
-            label: clean,
-            kind: cat,
-            depth: 3,
-            start_ts: item.start_ts,
-            end_ts: item.end_ts,
-            children: [],
-          });
-        }
-      } else if (cat === "emphasis" && item.marker) {
-        node.children.push({
-          id: `${node.id}:m`,
-          label: MARKER_LABELS[item.marker] || item.marker,
-          kind: cat,
-          depth: 3,
-          start_ts: item.start_ts,
-          end_ts: item.end_ts,
-          children: [],
-        });
-      } else if (cat === "todos") {
-        node.children.push({
-          id: `${node.id}:due`,
-          label: item.due_hint ? `截止：${item.due_hint}` : "课后跟进",
-          kind: cat,
-          depth: 3,
-          start_ts: item.start_ts,
-          end_ts: item.end_ts,
-          children: [],
-        });
-      } else if (cat === "prequestion" && item.basis) {
-        node.children.push({
-          id: `${node.id}:b`,
-          label: BASIS_LABELS[item.basis] || item.basis,
-          kind: cat,
-          depth: 3,
-          start_ts: item.start_ts,
-          end_ts: item.end_ts,
-          children: [],
-        });
       }
       branch.children.push(node);
     }
     root.children.push(branch);
-  }
-
-  const allSegs = Array.from(state.segmentsBySeq.values()).sort((a, b) => a.seq - b.seq);
-  const uncovered = allSegs.filter((s) => Number(s.seq) > coveredSeq);
-  const tailSegs = uncovered.slice(-6);
-  if (tailSegs.length) {
-    const liveBranch = {
-      id: "cat:live",
-      label: `实时语流速览 (${tailSegs.length})`,
-      kind: "live",
-      depth: 1,
-      children: tailSegs.map((seg) => {
-        const text = state.subtitleMode === "display" ? (seg.text || seg.raw_text) : (seg.raw_text || seg.text);
-        const clean = String(text || "").replace(/〔建议：[^〕]+〕/g, "").trim();
-        return {
-          id: `seg:${seg.seq}:${clean.slice(0, 12)}`,
-          label: `${fmtTime(seg.start_ts)} ${clean}`,
-          kind: "live",
-          depth: 2,
-          start_ts: seg.start_ts,
-          end_ts: seg.end_ts,
-          children: [],
-        };
-      }),
-    };
-    root.children.push(liveBranch);
   }
   return root;
 }
@@ -572,19 +549,25 @@ function updateMindmapBadge() {
   const badge = $("mindmapBadge");
   if (!badge) return;
   const isLive = Boolean(state.currentLesson && state.currentLesson.status === "live");
-  if (!state.mindmapNodeCount) {
-    badge.className = "count-badge mm-badge";
-    badge.textContent = isLive ? "听课采集准备中…" : "等待语音…";
+  if (state.mindmapBusy) {
+    badge.className = "count-badge mm-badge mm-live";
+    badge.textContent = "AI 正在梳理逻辑导图…";
     return;
   }
+  if (!state.mindmapNodeCount) {
+    badge.className = "count-badge mm-badge";
+    badge.textContent = state.segmentsBySeq.size >= 2 ? "待 AI 提炼…" : "等待语音…";
+    return;
+  }
+  const hasAi = Boolean(state.mindmapCache && state.mindmapCache.data);
   if (isLive) {
     badge.className = "count-badge mm-badge mm-live";
     badge.textContent = state.mindmapDirty
-      ? `生长中 (${state.mindmapNodeCount} 节点 · ${state.mindmapCountdown}s 后更新)`
-      : `实时同步中 (${state.mindmapNodeCount} 节点 · ${state.mindmapCountdown}s)`;
+      ? `AI 同步中 (${state.mindmapNodeCount} 节点 · ${state.mindmapCountdown}s 后梳理)`
+      : `${hasAi ? "AI 导图" : "摘要导图"} (${state.mindmapNodeCount} 节点 · ${state.mindmapCountdown}s)`;
   } else {
     badge.className = "count-badge mm-badge";
-    badge.textContent = `${state.mindmapNodeCount} 节点`;
+    badge.textContent = `${hasAi ? "AI 导图" : "摘要导图"} · ${state.mindmapNodeCount} 节点`;
   }
 }
 
@@ -603,7 +586,10 @@ function renderMindmap({ force = false, replay = false } = {}) {
     state.mindmapNodeCount = 0;
     state.mindmapLastSig = "";
     if (exportBtn) exportBtn.disabled = true;
-    canvas.innerHTML = '<div class="empty-state">开始录音或导入 WAV 后，思维导图将随课堂内容动态绘制生长（录课时每 10 秒自动同步，新总结到达即时绽放）。</div>';
+    const msg = state.mindmapBusy
+      ? "正在通读整课内容并提炼逻辑思维导图，请稍候…"
+      : "开始录音或导入 WAV 后，AI 将结合整课语义每 10 秒自动提炼逻辑思维导图（也可随时点击「AI 生成导图」手动整理）。";
+    canvas.innerHTML = `<div class="empty-state">${msg}</div>`;
     updateMindmapBadge();
     return;
   }
@@ -778,13 +764,45 @@ function tickMindmapSchedule() {
   state.mindmapCountdown -= 1;
   if (state.mindmapCountdown <= 0) {
     state.mindmapCountdown = 10;
-    if (state.mindmapDirty) {
+    if (state.mindmapDirty && !state.mindmapBusy && state.segmentsBySeq.size >= 2) {
       state.mindmapDirty = false;
-      renderMindmap({ force: false });
+      requestAiMindmap({ silent: true });
       return;
     }
   }
   updateMindmapBadge();
+}
+
+async function requestAiMindmap({ silent = false } = {}) {
+  const lid = state.currentLessonId;
+  if (!lid || state.mindmapBusy || state.segmentsBySeq.size === 0) return;
+  const btn = $("btnMmRefresh");
+  state.mindmapBusy = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "梳理中…";
+  }
+  updateMindmapBadge();
+  try {
+    const res = await apiJson(`/api/lessons/${lid}/mindmap`, { method: "POST" });
+    if (state.currentLessonId !== lid) return;
+    if (res && res.mindmap) {
+      state.mindmapCache = res.mindmap;
+      state.mindmapDirty = false;
+      renderMindmap({ force: true });
+    } else if (res && !res.ok && !silent) {
+      alert(res.message || "AI 生成导图失败");
+    }
+  } catch (err) {
+    if (!silent) alert(`AI 生成导图失败：${err.message}`);
+  } finally {
+    state.mindmapBusy = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "AI 生成导图";
+    }
+    updateMindmapBadge();
+  }
 }
 
 function renderRagHistory() {
@@ -939,6 +957,8 @@ async function refreshLessons(selectId = null) {
     state.segmentsBySeq.clear();
     state.qaHistory = [];
     state.cardsState = null;
+    state.mindmapCache = null;
+    state.mindmapBusy = false;
     state.mindmapSeenIds.clear();
     state.mindmapLastSig = "";
     state.mindmapDirty = false;
@@ -983,6 +1003,8 @@ async function loadLessonDetail(lessonId) {
   state.mergedNotes = detail.merged_notes || null;
   state.qaHistory = detail.qa_history || [];
   state.cardsState = { job: detail.card_job, cards: detail.cards };
+  state.mindmapCache = detail.mindmap || null;
+  state.mindmapBusy = false;
   state.segmentsBySeq.clear();
   state.mindmapSeenIds.clear();
   state.mindmapLastSig = "";
@@ -1000,6 +1022,10 @@ async function loadLessonDetail(lessonId) {
   connectStreamWs(lessonId);
   if (detail.card_job && detail.card_job.status === "running") {
     startCardPolling(lessonId);
+  }
+  const cachedSegCount = state.mindmapCache ? Number(state.mindmapCache.segment_count || 0) : 0;
+  if (state.segmentsBySeq.size >= 2 && cachedSegCount < state.segmentsBySeq.size) {
+    requestAiMindmap({ silent: true });
   }
 }
 
@@ -1041,22 +1067,26 @@ function connectStreamWs(lessonId) {
     } else if (msg.type === "segment" && msg.segment) {
       state.segmentsBySeq.set(msg.segment.seq, msg.segment);
       renderSubtitles();
-      if (state.mindmapSeenIds.size <= 1) {
-        state.mindmapDirty = false;
-        state.mindmapCountdown = 10;
-        renderMindmap({ force: true });
-      } else {
-        state.mindmapDirty = true;
-        updateMindmapBadge();
-      }
+      state.mindmapDirty = true;
+      updateMindmapBadge();
     } else if (msg.type === "window") {
       state.windowViews.push(msg.view);
       mergeViewSegments([msg.view]);
-      state.mindmapDirty = false;
       state.mindmapCountdown = 10;
       renderBanners();
       renderSubtitles();
       renderNotes();
+      if (!state.mindmapCache) {
+        renderMindmap({ force: false });
+      }
+      if (state.segmentsBySeq.size >= 2 && !state.mindmapBusy) {
+        state.mindmapDirty = false;
+        requestAiMindmap({ silent: true });
+      }
+    } else if (msg.type === "mindmap" && msg.mindmap) {
+      state.mindmapCache = msg.mindmap;
+      state.mindmapDirty = false;
+      state.mindmapCountdown = 10;
       renderMindmap({ force: true });
     } else if (msg.type === "status") {
       if (state.currentLesson) state.currentLesson.status = msg.status;
@@ -1391,7 +1421,7 @@ function bindEvents() {
     $("btnMmRefresh").addEventListener("click", () => {
       state.mindmapDirty = false;
       state.mindmapCountdown = 10;
-      renderMindmap({ force: true });
+      requestAiMindmap({ silent: false });
     });
   }
   if ($("btnMmExport")) {
