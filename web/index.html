@@ -11,7 +11,7 @@
     <div class="brand-row">
       <div class="brand">
         <h1>EchoClass</h1>
-        <span class="subtitle">实时字幕 · 结构化笔记 · 课后追问 · Anki 卡片</span>
+        <span class="subtitle">实时录音转写 · 结构化总结 · 动态生长思维导图</span>
       </div>
       <div class="a11y-controls" role="group" aria-label="无障碍显示设置">
         <div class="seg-toggle" id="fontControl" aria-label="字号选择">
@@ -77,21 +77,12 @@
   <main class="workspace">
     <div id="bannerContainer" class="banners" aria-live="assertive"></div>
 
-    <nav class="tab-bar" role="tablist" aria-label="学习阶段切换">
-      <button type="button" role="tab" class="tab-btn active" data-tab="live" aria-selected="true">
-        1. 课中实时字幕与笔记
-      </button>
-      <button type="button" role="tab" class="tab-btn" data-tab="cards" aria-selected="false">
-        2. 复习卡片与 Anki 导出
-      </button>
-    </nav>
-
-    <!-- Tab 1: 课中实时 -->
-    <section id="tab-live" class="tab-panel active">
+    <section id="liveWorkspace" class="live-workspace" aria-label="课堂实时三栏工作台">
       <div class="live-grid">
+        <!-- 左栏：实时录音转文字 -->
         <article class="panel subtitle-panel">
           <div class="panel-head">
-            <h2>实时字幕时间轴 <span id="segCount" class="count-badge">0 段</span></h2>
+            <h2>实时转写时间轴 <span id="segCount" class="count-badge">0 段</span></h2>
             <div class="panel-tools">
               <div class="seg-toggle" id="subtitleMode">
                 <button type="button" data-mode="display" class="active">纠错展示</button>
@@ -107,9 +98,10 @@
           <button type="button" id="btnJumpLatest" class="jump-latest hidden">↓ 回到最新字幕</button>
         </article>
 
+        <!-- 中栏：结构化总结 -->
         <article class="panel notes-panel">
           <div class="panel-head">
-            <h2>结构化笔记 <span id="winCount" class="count-badge">0 窗</span></h2>
+            <h2>结构化总结 <span id="winCount" class="count-badge">0 窗</span></h2>
             <div class="panel-tools">
               <div class="seg-toggle" id="notesFilter">
                 <button type="button" data-filter="all" class="active">全部五类</button>
@@ -125,29 +117,39 @@
             </div>
           </div>
         </article>
-      </div>
-    </section>
 
-    <!-- Tab 2: 复习卡片 & Anki -->
-    <section id="tab-cards" class="tab-panel">
-      <div class="panel cards-panel">
-        <div class="panel-head">
-          <h2>整课复习卡片与 Anki 导出</h2>
-          <div class="panel-tools">
-            <div class="seg-toggle" id="cardDiffFilter">
-              <button type="button" data-diff="all" class="active">全部难度</button>
-              <button type="button" data-diff="easy">简单</button>
-              <button type="button" data-diff="medium">中等</button>
-              <button type="button" data-diff="hard">困难</button>
+        <!-- 右栏：动态生长思维导图 -->
+        <article class="panel mindmap-panel">
+          <div class="panel-head">
+            <h2>动态思维导图 <span id="mindmapBadge" class="count-badge mm-badge">等待语音…</span></h2>
+            <div class="panel-tools">
+              <div class="seg-toggle" aria-label="导图缩放">
+                <button type="button" id="btnMmZoomOut" title="缩小">−</button>
+                <button type="button" id="btnMmFit" title="自适应宽度">适应</button>
+                <button type="button" id="btnMmZoomIn" title="放大">+</button>
+              </div>
+              <button type="button" id="btnMmReplay" class="btn-outline" title="从头流式重播整张思维导图绘制过程">重播绘制</button>
+              <button type="button" id="btnMmRefresh" class="btn-outline" title="立即同步最新字幕与总结">刷新导图</button>
+              <button type="button" id="btnMmExport" class="btn-outline" disabled title="导出高清矢量 SVG 图片">导出 SVG</button>
             </div>
-            <button type="button" id="btnGenCards" class="btn-primary">生成复习卡片</button>
-            <button type="button" id="btnExportAnki" class="btn-outline" disabled>导出 Anki (.apkg)</button>
           </div>
-        </div>
-        <div id="cardsStatus" class="cards-status"></div>
-        <div id="cardsGrid" class="cards-grid">
-          <div class="empty-state">下课后点击「生成复习卡片」，将根据本课结构化笔记分批生成 10~20 张记忆卡片，支持挖空练习与 Anki 导出。</div>
-        </div>
+          <div id="mindmapViewport" class="mindmap-viewport">
+            <div id="mindmapCanvas" class="mindmap-canvas">
+              <div class="empty-state">开始录音或导入 WAV 后，思维导图将随课堂内容动态绘制生长（录课时每 10 秒自动同步，新总结到达即时绽放）。</div>
+            </div>
+          </div>
+          <div class="mindmap-footer">
+            <div class="mm-legend">
+              <span><i class="mm-legend-dot mm-dot-kp"></i>核心要点</span>
+              <span><i class="mm-legend-dot mm-dot-df"></i>定义公式</span>
+              <span><i class="mm-legend-dot mm-dot-em"></i>老师强调</span>
+              <span><i class="mm-legend-dot mm-dot-td"></i>作业待办</span>
+              <span><i class="mm-legend-dot mm-dot-pq"></i>课堂疑问</span>
+              <span><i class="mm-legend-dot mm-dot-live"></i>实时语流</span>
+            </div>
+            <span class="meta-hint">点击导图节点可回跳左侧原话</span>
+          </div>
+        </article>
       </div>
     </section>
   </main>

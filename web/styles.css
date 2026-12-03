@@ -211,7 +211,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .checkbox-row { display: flex !important; align-items: center; gap: 8px; color: var(--ink) !important; margin-top: 20px; }
 .drawer-btns { display: flex; gap: 8px; margin-top: 10px; }
 
-.workspace { max-width: 1360px; margin: 14px auto; padding: 0 18px 28px; }
+.workspace { max-width: 1760px; margin: 14px auto; padding: 0 18px 28px; }
 
 .banners { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
 .banner {
@@ -232,8 +232,19 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .tab-panel { display: none; }
 .tab-panel.active { display: block; }
 
-.live-grid { display: grid; grid-template-columns: 1fr 1.25fr; gap: 16px; }
-@media (max-width: 960px) { .live-grid { grid-template-columns: 1fr; } }
+.live-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 0.92fr) minmax(320px, 1.05fr) minmax(420px, 1.45fr);
+  gap: 14px;
+  align-items: stretch;
+}
+@media (max-width: 1240px) {
+  .live-grid { grid-template-columns: 1fr 1fr; }
+  .mindmap-panel { grid-column: 1 / -1; }
+}
+@media (max-width: 820px) {
+  .live-grid { grid-template-columns: 1fr; }
+}
 
 .panel {
   background: var(--surface);
@@ -267,7 +278,8 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 
 .scroll-area {
-  max-height: 68vh;
+  height: 68vh;
+  min-height: 420px;
   overflow-y: auto;
   padding-right: 4px;
 }
@@ -432,3 +444,156 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .empty-state { color: var(--muted); font-size: 0.9em; padding: 14px 4px; }
 .meta-hint { color: var(--muted); font-size: 0.8em; }
+
+/* ------------------------------------------------------------------ 动态思维导图 */
+.mindmap-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.mindmap-viewport {
+  height: 68vh;
+  min-height: 420px;
+  overflow: auto;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background-color: var(--surface-alt);
+  background-image: radial-gradient(var(--border) 1px, transparent 1px);
+  background-size: 18px 18px;
+  position: relative;
+  padding: 8px;
+}
+
+.mindmap-canvas {
+  min-width: 100%;
+  min-height: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+
+.mindmap-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 0.78em;
+  color: var(--muted);
+}
+
+.mm-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.mm-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mm-legend-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  display: inline-block;
+}
+.mm-dot-kp { background: #2563eb; }
+.mm-dot-df { background: #7c3aed; }
+.mm-dot-em { background: #d97706; }
+.mm-dot-td { background: #059669; }
+.mm-dot-pq { background: #0891b2; }
+.mm-dot-live { background: #64748b; }
+
+.mm-badge.mm-live {
+  background: var(--drop-bg);
+  color: var(--drop-ink);
+  border-color: var(--drop-border);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mm-badge.mm-live::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+  animation: mmPulse 1.4s ease-in-out infinite;
+}
+
+.mm-edge {
+  fill: none;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+.mm-edge-live {
+  stroke-dasharray: 6 4;
+}
+.mm-edge-new {
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: mmDrawEdge 0.55s ease-out forwards;
+  animation-delay: var(--delay, 0ms);
+}
+
+.mm-node {
+  cursor: default;
+}
+.mm-node-clickable {
+  cursor: pointer;
+}
+.mm-node-clickable:hover rect {
+  stroke-width: 2.5;
+  filter: brightness(0.97);
+}
+
+.mm-node-new {
+  opacity: 0;
+  animation: mmNodePop 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation-delay: var(--delay, 0ms);
+}
+
+.mm-text-new {
+  clip-path: inset(0 100% 0 0);
+  animation: mmTypeReveal 0.45s ease-out forwards;
+  animation-delay: calc(var(--delay, 0ms) + 80ms);
+}
+
+.mm-node-latest rect {
+  animation: mmGlow 2.2s ease-in-out infinite;
+}
+
+@keyframes mmPulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+
+@keyframes mmDrawEdge {
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes mmNodePop {
+  from {
+    opacity: 0;
+    transform: translateX(-12px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes mmTypeReveal {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
+
+@keyframes mmGlow {
+  0%, 100% { stroke-width: 1.8; }
+  50% { stroke-width: 3; }
+}
