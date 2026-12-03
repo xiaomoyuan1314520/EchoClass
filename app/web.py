@@ -69,7 +69,7 @@ def _endpoint_key_hint(label: str, endpoint: Endpoint) -> str | None:
 
 
 def _default_vad_config() -> VadConfig:
-    return VadConfig(min_chunk=2.0, max_chunk=6.0, silence_run=0.4, adaptive=True)
+    return VadConfig(min_chunk=2.5, max_chunk=8.0, silence_run=0.65, adaptive=True)
 
 
 class LessonManager:
@@ -270,7 +270,7 @@ class LessonManager:
         if lesson is None:
             raise KeyError(lesson_id)
         self.sync_live_segments(lesson_id)
-        slices = self._store.get_lesson_slices(lesson_id)
+        slices = self._store.get_lesson_slices(lesson_id, merge_short=True)
         if not slices:
             msg = "本课尚无转写片段，请先完成至少一段语音录入后再提问。"
             return self._store.append_qa(lesson_id, question, False, None, msg)

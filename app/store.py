@@ -118,19 +118,80 @@ def _normalize_seg_dict(seg: Segment | dict) -> dict:
     raise TypeError(f"不支持的 segment 类型: {type(seg).__name__}")
 
 
-def build_lesson_slices(segments: Iterable[Segment | dict]) -> list[dict]:
-    """将整课片段转换为供课后 RAG 使用的有序切片（只用有锚纠错后 text）。"""
-    normalized = sorted((_normalize_seg_dict(s) for s in segments), key=lambda s: s["seq"])
+def build_lesson_slices(
+    segments: Iterable[Segment | dict],
+    *,
+    merge_short: bool = False,
+    min_chars: int = 8,
+    max_gap: float = 2.0,
+) -> list[dict]:
+    """将整课片段转换为供课后 RAG 使用的有序切片（只用有锚纠错后 text）。
+
+    当 `merge_short=True` 时，将不足 `min_chars` 的短尾句碎片与邻近同说话人（间隔 ≤ max_gap）
+    的切片就近合并，避免 `citations.quote.minLength=8` 与 `G1` 原文子串发生结构性冲突。
+    """
+    normalized = [
+        _normalize_seg_dict(s)
+        for s in segments
+        if str(_normalize_seg_dict(s).get("text") or "").strip()
+    ]
+    normalized.sort(key=lambda s: s["seq"])
+
+    if not merge_short or len(normalized) <= 1:
+        return [
+            {
+                "id": f"S{seg['seq']}",
+                "start_ts": seg["start_ts"],
+                "end_ts": seg["end_ts"],
+                "speaker": seg["speaker"],
+                "text": seg["text"],
+            }
+            for seg in normalized
+        ]
+
+    merged: list[dict] = []
+    pending_head: dict | None = None
+    for seg in normalized:
+        item = dict(seg)
+        if pending_head is not None:
+            can_prepend = (
+                item["speaker"] == pending_head["speaker"]
+                and (item["start_ts"] - pending_head["end_ts"]) <= max_gap
+            )
+            if can_prepend:
+                item["start_ts"] = min(pending_head["start_ts"], item["start_ts"])
+                item["text"] = f"{pending_head['text']}{item['text']}"
+            else:
+                merged.append(pending_head)
+            pending_head = None
+
+        text_len = len(str(item["text"]).strip())
+        if text_len < min_chars:
+            if merged:
+                prev = merged[-1]
+                if (
+                    prev["speaker"] == item["speaker"]
+                    and (item["start_ts"] - prev["end_ts"]) <= max_gap
+                ):
+                    prev["end_ts"] = max(prev["end_ts"], item["end_ts"])
+                    prev["text"] = f"{prev['text']}{item['text']}"
+                    continue
+            pending_head = item
+            continue
+        merged.append(item)
+
+    if pending_head is not None:
+        merged.append(pending_head)
+
     return [
         {
-            "id": f"S{seg['seq']}",
+            "id": f"S{idx}",
             "start_ts": seg["start_ts"],
             "end_ts": seg["end_ts"],
             "speaker": seg["speaker"],
             "text": seg["text"],
         }
-        for seg in normalized
-        if str(seg.get("text") or "").strip()
+        for idx, seg in enumerate(merged, start=1)
     ]
 
 
@@ -351,8 +412,8 @@ class LessonStore:
     def get_merged_notes(self, lesson_id: str) -> dict:
         return merge_lesson_notes(self.get_window_views(lesson_id))
 
-    def get_lesson_slices(self, lesson_id: str) -> list[dict]:
-        return build_lesson_slices(self.get_segments(lesson_id))
+    def get_lesson_slices(self, lesson_id: str, *, merge_short: bool = False) -> list[dict]:
+        return build_lesson_slices(self.get_segments(lesson_id), merge_short=merge_short)
 
     def append_qa(self, lesson_id: str, question: str, ok: bool, data: dict | None, message: str | None) -> dict:
         now = time.time()

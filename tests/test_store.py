@@ -121,6 +121,20 @@ def test_build_lesson_slices_uses_anchored_text_only() -> None:
     assert "顶点是" not in slices[0]["text"]
 
 
+def test_build_lesson_slices_merges_short_tail_fragments() -> None:
+    segs = [
+        Segment(seq=1, chunk_id="c1", start_ts=9.7, end_ts=15.8, speaker="", text="解我们的公式，求它的极值是四a分之四AC减。", fingerprint="a"),
+        Segment(seq=2, chunk_id="c2", start_ts=15.9, end_ts=19.0, speaker="", text="点b的平方。", fingerprint="b"),
+        Segment(seq=3, chunk_id="c3", start_ts=25.0, end_ts=27.0, speaker="", text="好了。", fingerprint="c"),
+    ]
+    slices = build_lesson_slices(segs, merge_short=True)
+    assert len(slices) == 2
+    assert slices[0]["id"] == "S1"
+    assert slices[0]["start_ts"] == 9.7 and slices[0]["end_ts"] == 19.0
+    assert slices[0]["text"] == "解我们的公式，求它的极值是四a分之四AC减。点b的平方。"
+    assert slices[1]["id"] == "S2" and slices[1]["text"] == "好了。"
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

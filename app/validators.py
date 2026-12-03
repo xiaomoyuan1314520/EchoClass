@@ -160,13 +160,41 @@ def _schema_error_code(purpose: str, error: Any, path: tuple[str, ...]) -> str:
     return KEYWORD_CODES.get(error.validator, {}).get(purpose, PURPOSE_CODES[purpose])
 
 
+def _format_schema_message(where: str, error: Any) -> str:
+    v = error.validator
+    inst = error.instance
+    val = error.validator_value
+    is_verbatim = where.endswith(".evidence") or where.endswith(".quote")
+    if v == "minLength" and isinstance(inst, str):
+        if is_verbatim:
+            return (
+                f"{where}: 长度不足（当前 {len(inst)} 字，最少需要 {val} 字；必须是单个输入片段/切片内 "
+                f"≥{val} 字的逐字连续原文，禁止改写或跨段拼接；若该片段不足 {val} 字请改选其他片段或删除此条）"
+            )
+        return f"{where}: 长度不足（当前 {len(inst)} 字，最少需要 {val} 字，请至少扩写到 {val + 4} 字以上的完整陈述句）"
+    if v == "maxLength" and isinstance(inst, str):
+        if is_verbatim:
+            return (
+                f"{where}: 长度超限（当前 {len(inst)} 字，最多允许 {val} 字；请截取单个输入片段内"
+                f"不超过 {val} 字的逐字连续原文）"
+            )
+        return f"{where}: 长度超限（当前 {len(inst)} 字，最多允许 {val} 字，请精简）"
+    if v == "minItems" and isinstance(inst, list):
+        return f"{where}: 条目不足（当前 {len(inst)} 项，最少需要 {val} 项）"
+    if v == "maxItems" and isinstance(inst, list):
+        return f"{where}: 条目过多（当前 {len(inst)} 项，最多允许 {val} 项）"
+    if v == "enum":
+        return f"{where}: 取值非法，必须为 {val} 之一"
+    return f"{where}: {error.message}"
+
+
 def _check_schema(purpose: str, obj: Any, rep: Report) -> None:
     validator = Draft7Validator(_schema(purpose))
     for error in validator.iter_errors(obj):
         path = tuple(str(part) for part in error.absolute_path)
         where = ".".join(path) or "<root>"
         summary = f"{error.json_path} validator={error.validator}"
-        rep.error(_schema_error_code(purpose, error, path), f"{where}: {error.message}", summary)
+        rep.error(_schema_error_code(purpose, error, path), _format_schema_message(where, error), summary)
 
 
 # ---------------------------------------------------------------- 用途一
@@ -203,6 +231,7 @@ def validate_notes(raw_input: str, obj: Any) -> Report:
     segments = parse_segments(raw_input)
     pairs = {(round(a, 1), round(b, 1)) for a, b, _ in segments}
     haystack = norm(raw_input)
+    joined_transcript = norm("".join(seg_text for _, _, seg_text in segments))
 
     total = 0
     seen_ids: set[str] = set()
@@ -230,9 +259,13 @@ def validate_notes(raw_input: str, obj: Any) -> Report:
 
             text = str(item.get("text") or item.get("statement") or "")
             evidence = norm(str(item.get("evidence", "")))
-            if evidence and evidence not in haystack:
-                rep.error("R4", f"{where}.evidence 不是输入原文的连续子串: {evidence[:20]!r}",
-                          f"{where}.evidence not_substring len={len(evidence)}")
+            if evidence and evidence not in haystack and evidence not in joined_transcript:
+                rep.error(
+                    "R4",
+                    f"{where}.evidence 不是输入原文的连续子串: {evidence[:40]!r}"
+                    "（请严格从单个片段逐字复制 8~40 字连续原文，禁止跨段拼接或改写字母标点）",
+                    f"{where}.evidence not_substring len={len(evidence)}",
+                )
             if evidence:
                 bucket = seen_evidence_by_category.setdefault(category, {})
                 if evidence in bucket:
@@ -330,8 +363,12 @@ def validate_rag(slices_text: str, obj: Any, raw_output: str | None = None) -> R
                       f"{where}.time_label mismatch expected={expected_label}")
         quote = norm(str(cite.get("quote", "")))
         if quote and quote not in norm(src["text"]):
-            rep.error("G1", f"{where}.quote 不是切片 {sid} 的连续子串: {quote[:20]!r}",
-                      f"{where}.quote not_substring slice={sid} len={len(quote)}")
+            rep.error(
+                "G1",
+                f"{where}.quote 不是切片 {sid} 的连续子串: {quote[:40]!r}"
+                "（请从该切片原文逐字复制 8~60 字连续子串，禁止改写或跨切片拼接）",
+                f"{where}.quote not_substring slice={sid} len={len(quote)}",
+            )
         if cite.get("relation") == "direct":
             directs.append(index)
         elif cite.get("relation") != "supporting":
@@ -358,10 +395,10 @@ def validate_rag(slices_text: str, obj: Any, raw_output: str | None = None) -> R
             rep.error("G6", "partial 必须给出 missing", "partial_missing_field")
     elif status == "not_covered":
         if citations:
-            rep.error("G7", "not_covered 的 citations 必须为 []",
+            rep.error("G7", "not_covered 的 citations 必须为 []；如果 SLICES 中有可引用原文，请改用 status='answered' 或 'partial'",
                       f"not_covered_non_empty_citations count={len(citations)}")
         if not answer.strip().startswith(NOT_COVERED_HEAD):
-            rep.error("G7", f"not_covered 的 answer 必须以「{NOT_COVERED_HEAD}」开头",
+            rep.error("G7", f"not_covered 的 answer 必须以「{NOT_COVERED_HEAD}」开头且 citations 为 []；如果 SLICES 中实际提到了相关内容，请改用 status='answered' 或 'partial' 并给出对应 citations",
                       "not_covered_missing_head")
         if obj.get("missing") in (None, ""):
             rep.error("G7", "not_covered 必须给出 missing", "not_covered_missing_field")
