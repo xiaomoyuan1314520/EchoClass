@@ -1,7 +1,7 @@
 # HANDOFF · EchoClass 项目状态快照
 
 > 用途：压缩上下文用。新会话只要读这一份 + `AGENTS.md`，就能接着干。
-> 更新时间：2026-12-02（自治全量收尾进行中：已完成第 1~4 项，19 套件 / 124 用例全绿）
+> 更新时间：2026-12-03（自治全量收尾进行中：已完成第 1~5 项，20 套件 / 125 用例全绿）
 
 ## 1. 项目是什么
 
@@ -9,7 +9,7 @@
 本仓库交付：**提示词层 + 调用契约 + 校验器 + 业务编排**，不含前端 UI、不含真实麦克风驱动。
 最终交付形态是 **DCU 本地部署（vLLM + 本地 ASR）**，开发期可用云端或本机 Ollama。
 
-## 2. 仓库结构（E:\EchoClass，19 个测试套件 / 117 个用例全绿）
+## 2. 仓库结构（E:\EchoClass，20 个测试套件 / 125 个用例全绿）
 
 ```
 prompts/    01 语义重构 / 02 RAG 追问 / 03 复习卡片 / 04 ASR 纠错 ← 只读，单一真相源
@@ -19,7 +19,7 @@ app/        settings client payload prompts validators pipeline correction
 config/     dev.json（云端+环境变量） local.json（Ollama+FunASR） dcu.json（vLLM+FunASR）
 scripts/    asr_server.py gen_tts_fixtures.py eval_asr.py eval_correction.py
             e2e_audio.py smoke_live.py extract_schemas.py gen_types.mjs
-tests/      19 个套件（含 test_correction.py 覆盖 P1~P9/W1~W2/并行旁路/隐私哨兵）
+tests/      20 个套件（含 test_correction.py 与 A8 test_error_warn_coverage.py 全码覆盖）
 DELIVERY.md 迁移 checklist / 离线 wheel / 线程模型 / 已知限制 / ASR 契约实测
 AGENTS.md   开发约定（红线 7 条，含"先找现成的"）
 NEXT_STEPS.md 第一阶段审计与 B1~B6 优化任务书
@@ -52,7 +52,8 @@ requirements-asr.txt ASR 服务与评测依赖（解决 A4）
 | 22~24 批次 3 ASR 纠错 | `4015c13` / `6aa2ef6` / `03972b6`：按附件 A 原文落盘 `prompts/04-asr-correction.md`，新增 `contracts/correction.schema.json` 与 TS 类型、`P1~P9`/`W1~W2` 校验器（`pypinyin==0.55.0` `heteronym=True` + A9 隐私双通道）、`app/correction.py` 补丁引擎、`Segment.raw_text` 与并行旁路（`10s`、`temperature=0`、`max_tokens=600`、失败原文直通无横幅）、`tests/test_correction.py`（7 用例）与 `scripts/eval_correction.py` |
 | 25 B3 首窗冷启动门槛 | `07af94c`：`app/scheduler.py` 新增 `DEFAULT_FIRST_WINDOW_MIN_SEGMENTS=2` / `DEFAULT_FIRST_WINDOW_MIN_SECONDS=8.0` / `DEFAULT_FIRST_WINDOW_MAX_WAIT=8.0`；`app/service.py` 默认启用；补充 `test_scheduler.py` / `test_service.py` 用例并完成 FunASR + 7B 实时喂流对比 |
 | 26 A11 次窗 R5 定性 | `20141d0`：用 FunASR + Ollama 7B 连续 3 次复现次窗 `(2,3)`，定性为「7B 随机性短句坍缩与跨类改写重合（非 ASR 切分重复 bug）」，严禁擅改 `prompts/01`，将完整证据与提示词人工评审建议落盘 |
-| 27 B4 + A7 cards | 本批：`app/pipeline.py` 将 `build_cards` 升级为 `CARDS_BATCH_SIZE=3` 分批打包（保留单条异常隔离回退）+ `CARDS_BUDGET=120.0s` 共享 `deadline` 与 `stop_event` 封顶；补齐 `test_cards_sharded.py` 与 `test_deadlines.py`（4 用例）并跑通本机 7B `smoke_live --live` |
+| 27 B4 + A7 cards | `864b357`：`app/pipeline.py` 将 `build_cards` 升级为 `CARDS_BATCH_SIZE=3` 分批打包（保留单条异常隔离回退）+ `CARDS_BUDGET=120.0s` 共享 `deadline` 与 `stop_event` 封顶；补齐 `test_cards_sharded.py` 与 `test_deadlines.py`（4 用例）并跑通本机 7B `smoke_live --live` |
+| 28 A8 全码测试覆盖 | 本批：新增 `tests/test_error_warn_coverage.py` 并注册到 `tests/run_all.py`，精准触发未测的 12 Error 码（`R0, R3, R9, G0, G2, G6, G8, G11, C2, C3, C11, C12`）与 5 Warn 码（`R1, R9, G1, G4, G6`），并通过 AST + Hook 断言 Error/Warn 100% 覆盖 |
 
 ## 5. B1 实测对比硬数据（2026-12-02）
 
@@ -142,7 +143,7 @@ requirements-asr.txt ASR 服务与评测依赖（解决 A4）
 - [x] 2. B3：单窗延迟与首窗抢发优化
 - [x] 3. A11 遗留：次窗 R5 失败定性
 - [x] 4. B4 + A7（cards）：卡片分批打包与总预算
-- [ ] 5. A8：补齐全部校验 Error/Warn 码 100% 覆盖
+- [x] 5. A8：补齐全部校验 Error/Warn 码 100% 覆盖
 - [ ] 6. B2：混合 Profile（`config/mixed.json`）
 - [ ] 7. B5：观测挂载与 Prometheus 告警规则
 - [ ] 8. B6：前端接入最小可运行静态样例
