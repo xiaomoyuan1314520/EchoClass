@@ -151,7 +151,7 @@ def correct_window(client: OpenAIClient, segments: Iterable[object], *,
 
 
 def _normalize_rag(data: dict, slices: list[dict]) -> tuple[dict, bool, bool]:
-    """仅根据真实匹配到的切片起止秒数确定性重算 citations[].time_label，不改文本与时间戳。"""
+    """仅确定性重算匹配切片的 time_label，并将唯一 direct 引用排到首位，不改文本与时间戳。"""
     if not isinstance(data, dict):
         return data, False, False
     citations = data.get("citations")
@@ -178,6 +178,16 @@ def _normalize_rag(data: dict, slices: list[dict]) -> tuple[dict, bool, bool]:
             if cite.get("time_label") != expected:
                 cite["time_label"] = expected
                 changed = True
+    direct_indices = [
+        idx for idx, cite in enumerate(citations)
+        if isinstance(cite, dict) and cite.get("relation") == "direct"
+    ]
+    if len(direct_indices) == 1 and direct_indices[0] != 0:
+        d_idx = direct_indices[0]
+        data["citations"] = [citations[d_idx]] + [
+            cite for idx, cite in enumerate(citations) if idx != d_idx
+        ]
+        changed = True
     return data, changed, False
 
 

@@ -164,6 +164,71 @@ def test_normalize_rag_fixes_time_label_only_when_timestamps_match() -> None:
     assert changed2 is False and untouched["citations"][0]["time_label"] == "00:04:06~00:02:08"
 
 
+def test_normalize_rag_moves_single_direct_citation_first() -> None:
+    from app.pipeline import _normalize_rag
+
+    slices = [
+        {"id": "S1", "start_ts": 0.0, "end_ts": 4.5, "speaker": "", "text": "今天我们先复习二次函数对称轴定义。"},
+        {"id": "S2", "start_ts": 4.6, "end_ts": 12.8, "speaker": "", "text": "二次函数顶点式的对称轴是直线x等于h。"},
+    ]
+    slices_text = (
+        "SLICES:\n"
+        "  [S1] 0.0-4.5 今天我们先复习二次函数对称轴定义。\n"
+        "  [S2] 4.6-12.8 二次函数顶点式的对称轴是直线x等于h。\n"
+    )
+    cite_sup = {
+        "slice_id": "S1",
+        "start_ts": 0.0,
+        "end_ts": 4.5,
+        "time_label": "00:00:00~00:00:04",
+        "quote": "今天我们先复习二次函数对称轴定义",
+        "relation": "supporting",
+    }
+    cite_dir = {
+        "slice_id": "S2",
+        "start_ts": 4.6,
+        "end_ts": 12.8,
+        "time_label": "00:00:04~00:00:12",
+        "quote": "二次函数顶点式的对称轴是直线x等于h",
+        "relation": "direct",
+    }
+    base = {
+        "schema_version": "1.0",
+        "status": "answered",
+        "answer_type": "definition",
+        "answer": "课堂说明二次函数顶点式的对称轴为直线 x 等于 h，此前先做了复习引入。",
+        "citations": [copy.deepcopy(cite_sup), copy.deepcopy(cite_dir)],
+        "missing": None,
+        "conflict": False,
+        "followups": [],
+    }
+    reordered, changed, force_retry = _normalize_rag(copy.deepcopy(base), slices)
+    assert changed is True and force_retry is False
+    assert [c["slice_id"] for c in reordered["citations"]] == ["S2", "S1"]
+    assert reordered["citations"][0]["relation"] == "direct"
+    rep_ok = validators.validate_rag(slices_text, reordered, question="对称轴是什么")
+    assert rep_ok.ok, f"重排后应通过校验: {rep_ok.errors}"
+
+    # 2 条 direct 时绝不重排，保留给 G8 拦截
+    two_directs = copy.deepcopy(base)
+    dir_s1 = copy.deepcopy(cite_sup)
+    dir_s1["relation"] = "direct"
+    two_directs["citations"] = [copy.deepcopy(cite_sup), copy.deepcopy(cite_dir), dir_s1]
+    untouched_two, changed_two, _ = _normalize_rag(two_directs, slices)
+    assert changed_two is False
+    assert [c["relation"] for c in untouched_two["citations"]] == ["supporting", "direct", "direct"]
+    rep_g8 = validators.validate_rag(slices_text, untouched_two, question="对称轴是什么")
+    assert any(e.startswith("[G8]") for e in rep_g8.errors)
+
+    # 0 条 direct 时绝不动顺序，保留给 G5 拦截
+    zero_direct = copy.deepcopy(base)
+    zero_direct["citations"] = [copy.deepcopy(cite_sup)]
+    untouched_zero, changed_zero, _ = _normalize_rag(zero_direct, slices)
+    assert changed_zero is False
+    rep_g5 = validators.validate_rag(slices_text, untouched_zero, question="对称轴是什么")
+    assert any(e.startswith("[G5]") for e in rep_g5.errors)
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

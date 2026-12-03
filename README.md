@@ -4,28 +4,38 @@
 
 ```
 EchoClass/
-├─ prompts/                     三份可直接粘贴的系统提示词（v2 定稿）
+├─ prompts/                     四份定稿系统提示词（只读，单一真相源）
 │   ├─ 01-realtime-semantic-recon.md    流式窗口 → 结构化笔记 JSON
 │   ├─ 02-post-class-rag.md             课后追问 → 带时间戳回链的答案
-│   └─ 03-review-cards.md               整课笔记 → Anki 问答卡片
+│   ├─ 03-review-cards.md               整课笔记 → Anki 问答卡片
+│   └─ 04-asr-correction.md             ASR 同音错字并行纠错旁路
+├─ contracts/                   四份 JSON Schema + index.d.ts 类型定义
 ├─ config/
 │   ├─ dev.json                 开发阶段：云端 OpenAI 兼容接口 + 环境变量鉴权
-│   └─ dcu.json                 交付阶段：本地 vLLM + 字面量占位 Key
+│   ├─ local.json               本机联调：Ollama 7B + 本地 FunASR
+│   ├─ mixed.json               混合模式：本地 FunASR + 云端 LLM
+│   └─ dcu.json                 交付阶段：本地 vLLM + 本地 FunASR
 ├─ app/
-│   ├─ settings.py              配置装载（profile ⇄ endpoint）
+│   ├─ settings.py              配置装载（dev / local / mixed / dcu）
 │   ├─ client.py                唯一的模型调用层（chat_json / transcribe_chunk）
-│   ├─ audio_source.py          PCM/VAD 分块（不感知窗口）
+│   ├─ audio_source.py          自适应抗噪 VAD / PCM 分块
 │   ├─ asr.py                   segment 队列、跨窗去重与统计
-│   ├─ scheduler.py             节拍、预算选段、水位线与降级横幅
-│   ├─ payload.py               三份提示词的输入格式拼装
+│   ├─ scheduler.py             节拍、首窗冷启动门槛、预算选段、水位线与降级横幅
+│   ├─ correction.py            纠错锚点分类、安全打补丁与无锚建议后缀
+│   ├─ retrieval.py             基于 jieba 的 RAG 服务端预裁剪与两级降级
+│   ├─ anki.py                  Anki `.apkg` 导出（稳定 GUID 与 tag）
+│   ├─ metrics.py               Prometheus 文本指标导出
+│   ├─ payload.py               四份提示词的输入格式拼装
 │   ├─ prompts.py               提示词装载 + 硬编码地址守卫
-│   ├─ validators.py            R / G / C 规则的可执行实现
-│   └─ pipeline.py              三用途流水线（含"校验失败回灌重试"）
-└─ tests/
-    ├─ fixtures/                每份提示词的输入/输出样例
-    ├─ test_contracts.py        18 条契约测试
-    ├─ test_asr.py              ASR 采集与去重测试
-    ├─ test_scheduler.py        窗口调度与降级可见测试
+│   ├─ validators.py            R / G / C / P 规则的可执行实现（含脱敏双通道）
+│   ├─ pipeline.py              三用途 + 纠错旁路流水线（含确定性规范化与预算封顶）
+│   ├─ service.py               三线程并发编排（含秒级快轨段回调与平滑停机）
+│   ├─ store.py                 SQLite WAL 课程持久化、整课合并与短切片合并
+│   └─ web.py                   FastAPI REST + WebSocket 实时网关
+├─ scripts/                     ASR 服务、Web 服务、评测、Schema 抽取与冒烟脚本
+├─ web/                         零构建听障无障碍前端工作台
+├─ examples/                    前端静态预览最小样例（viewer.html + 示例 JSON）
+└─ tests/                       22 个测试套件
     └─ run_all.py               汇总测试入口
 ```
 
@@ -37,7 +47,7 @@ EchoClass/
 | api_key | `DASHSCOPE_API_KEY` 环境变量 | 字面量 `EMPTY` |
 | 切换方式 | `ECHOCLASS_PROFILE=dev`（默认） | `ECHOCLASS_PROFILE=dcu` |
 
-DCU 离线环境需要预下载 `openai` / `jsonschema` / `jieba` / `genanki` / `prometheus_client` 及其依赖 wheel，再离线安装；版本范围以 `requirements.txt` 为准。
+DCU 离线环境需要预下载 `openai` / `jsonschema` / `jieba` / `genanki` / `prometheus_client` / `pypinyin` 及其依赖 wheel（见 `requirements.txt`），完整 Web 网关与本地 FunASR 还需按 `requirements-asr.txt` 预下载 wheel，再离线安装。
 
 业务代码中：
 
@@ -58,7 +68,14 @@ python scripts/asr_server.py --backend funasr --port 8000   # 终端 A（本地 
 python scripts/run_server.py --profile local --port 8080    # 终端 B（打开 http://127.0.0.1:8080/）
 ```
 
-运行时依赖见 `requirements.txt`；模型调用已走 `openai` 官方 SDK，结构校验走 `jsonschema`，指标导出走 `prometheus_client`。
+运行时依赖见 `requirements.txt`（完整网关与本地 ASR 依赖见 `requirements-asr.txt`）；模型调用已走 `openai` 官方 SDK，结构校验走 `jsonschema`，指标导出走 `prometheus_client`。
+
+### 工作台使用速览
+
+1. **建课与动态热词**：在工作台输入课程标题与术语表（如 `二次函数|顶点式|对称轴|系数`），点击「新建并开始上课」，系统会自动把热词透传至 FunASR 与纠错旁路。
+2. **快慢双轨实时字幕与笔记**：支持浏览器麦克风 `AudioWorklet` 实时收音或上传 WAV 试跑；ASR 识别完成后秒级推送快轨实时字幕，滚动窗口完成后自动更新慢轨纠错与右侧五类结构化笔记，支持高对比主题与三档字号调节。
+3. **课后追问与复习卡片**：在「课后追问 (RAG)」提问可直接点击时间戳引用跳回对应字幕；点击「下课」或生成「复习卡片」时，若笔记尚未整理会自动先补跑语义重构，再生成挖空卡片并支持一键导出 Anki `.apkg`。
+4. **历史记录管理**：支持在课程列表删除历史课程（级联清理音频分段/笔记/问答/卡片）以及清空单课问答记录。
 
 ## 真模型冒烟
 
@@ -76,13 +93,14 @@ ECHOCLASS_PROFILE=dev python scripts/smoke_live.py --live
 
 脚本依次跑一次 recon、rag、cards，并打印每个结果的 `reason`、`attempts` 与完整 `validate_*` report（errors + warnings）。
 
-## 三份提示词与校验器的对应关系
+## 四份提示词与校验器的对应关系
 
 | 用途 | 提示词 | 校验函数 | 后校验规则 |
 |---|---|---|---|
 | 实时语义重构 | `01-realtime-semantic-recon.md` | `validate_notes(raw_input, obj)` | R1~R10 |
 | 课后 RAG 追问 | `02-post-class-rag.md` | `validate_rag(slices_text, obj)` | G1~G12 |
 | 复习卡片 | `03-review-cards.md` | `validate_cards(notes, obj)` | C1~C12 |
+| ASR 错字纠正 | `04-asr-correction.md` | `validate_correction(raw_input, obj)` | P1~P9 / W1~W2 |
 
 校验器分两档：
 

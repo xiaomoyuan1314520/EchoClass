@@ -1,15 +1,15 @@
 # HANDOFF · EchoClass 项目状态快照
 
 > 用途：压缩上下文用。新会话只要读这一份 + `AGENTS.md`，就能接着干。
-> 更新时间：2026-12-03（里程碑 A 完整闭环 MVP 第 32~35 条落地：SQLite 存储、FastAPI/WS 网关、抗噪 VAD 与无障碍前端）
+> 更新时间：2026-12-03（全量收尾完成：队列 1~8 + 里程碑 A 工作台 + 活体体验修复）
 
 ## 1. 项目是什么
 
 面向听障学生的课堂实时语义重构系统：流式 ASR → 30 秒滚动窗口 → LLM 语义重构（JSON）→ 前端渲染。
-本仓库交付：**提示词层 + 调用契约 + 校验器 + 业务编排**，不含前端 UI、不含真实麦克风驱动。
+本仓库已交付完整端到端闭环：**提示词层 + 调用契约 + 校验器 + 业务编排 + 本地 FunASR 适配 + SQLite/FastAPI/WS 网关 + 零构建无障碍前端 (`web/`)**。
 最终交付形态是 **DCU 本地部署（vLLM + 本地 ASR）**，开发期可用云端或本机 Ollama。
 
-## 2. 仓库结构（E:\EchoClass，22 个测试套件 / 135 个用例全绿）
+## 2. 仓库结构（E:\EchoClass，22 个测试套件 / 143 个用例全绿）
 
 ```
 prompts/    01 语义重构 / 02 RAG 追问 / 03 复习卡片 / 04 ASR 纠错 ← 只读，单一真相源
@@ -61,7 +61,10 @@ requirements-asr.txt ASR 服务与评测依赖（解决 A4）
 | 32 课程持久化与整课聚合 | `c7d5c68`：新增 `app/store.py`（标准库 `sqlite3` WAL 模式、`merge_lesson_notes` 跨窗重编号去重、`build_lesson_slices`）并扩展 `Service.stop(flush=True)` / `segments()` / `tests/test_store.py` |
 | 33 WebSocket 网关与动态热词 | `f96a39a`：`client.py` / `asr.py` / `asr_server.py` 支持动态 `prompt` 热词合并透传；新增 `app/web.py`、`scripts/run_server.py`、`tests/test_web.py` |
 | 34 教室抗噪自适应 VAD | `f1a4761`：`app/audio_source.py` 支持 `adaptive=True` RMS 动态底噪判定与外部 `vad_fn` 钩子；新增 `web/audio-processor.js` 16kHz PCM 重采样 Worklet |
-| 35 无障碍完整前端工作台 | 本批：新增 `web/index.html`、`web/styles.css`、`web/app.js`（麦克风实时收音/WAV 试跑、实时音量电平条、高对比深浅主题、字号调节、双栏字幕与笔记回跳、RAG 追问、挖空卡片与 `.apkg` 下载）并完成 HTTP 活体联调 |
+| 35 无障碍完整前端工作台 | `ea767ec`：新增 `web/index.html`、`web/styles.css`、`web/app.js`（麦克风实时收音/WAV 试跑、实时音量电平条、高对比深浅主题、字号调节、双栏字幕与笔记回跳、RAG 追问、挖空卡片与 `.apkg` 下载）并完成 HTTP 活体联调 |
+| 36 跨段 R4 与短切片修复 | `1b2c8de`：在不放宽逐字校验的前提下按 `joined_transcript` 检查跨相邻片段原文 R4，`build_lesson_slices` 支持合并短尾切片，完善 Schema 字符超限与 `[G7]` 回灌提示 |
+| 37 快慢双轨与体验修复 | `5c8c0b3`：新增 ASR 完成即推送的 `segment_callback` 秒级快轨，修复 `Service.stop(flush=True)` 并发竞态导致的 `ApiError(0)`；补充 RAG 示例 B 防泄漏与矛盾 `not_covered` 拦截，`_normalize_rag` 确定性重算 `time_label`；新增空笔记触发制卡前自动补跑重构，以及课程删除与问答清空能力 |
+| 38 最终收尾与文档同步 | `_normalize_rag` 新增唯一 `direct` 引用确定性前置排序；完成 `README.md`、`DELIVERY.md`、`HANDOFF.md` 全量收尾同步 |
 
 ## 5. B1 实测对比硬数据（2026-12-02）
 
@@ -155,3 +158,15 @@ requirements-asr.txt ASR 服务与评测依赖（解决 A4）
 - [x] 6. B2：混合 Profile（`config/mixed.json`）
 - [x] 7. B5：观测挂载与 Prometheus 告警规则
 - [x] 8. B6：前端接入最小可运行静态样例
+
+## 12. 收尾状态与人工待决项
+
+- **本地工程收尾已完成**：全量回归门禁通过，工作台后端 (`app/store.py` + `app/web.py`) 与零构建无障碍前端 (`web/`) 已完整闭环。
+- **本机实时启动命令**：
+  - `python scripts/asr_server.py --backend funasr --port 8000`
+  - `python scripts/run_server.py --profile local --port 8080`（浏览器访问 `http://127.0.0.1:8080/`）
+- **仍需外部条件或人工拍板的遗留项**：
+  1. **DCU 实机硬件验证**：在海光 DCU 环境验证 `config/dcu.json` + vLLM + FunASR 路由与离线 wheel 安装；
+  2. **真实嘈杂课堂音频评测**：补齐真实课堂多口音/混响样本（替代当前 `[REAL_CLASSROOM_SAMPLE]` 占位与合成语音）；
+  3. **云端真模型活体实测**：提供真实 `DASHSCOPE_API_KEY` 后执行 `--profile dev --live` 与 `--profile mixed --live`；
+  4. **`prompts/01` 人工评审（可选）**：按第 9 节 A11 定性建议决定是否人工调整约束 6，以进一步降低 7B 短段 R5 重合概率。

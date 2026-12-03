@@ -46,6 +46,12 @@ pip install -r requirements.txt
 python tests/run_all.py
 ```
 
+完整 Web 工作台联调快检（启动 `asr_server` 8000 与 `run_server` 8080 后）：
+
+- `GET http://127.0.0.1:8000/health` → 确认 `loaded=true`
+- `GET http://127.0.0.1:8080/healthz` → 确认 `status=ok` 且非降级模式
+- 浏览器访问 `http://127.0.0.1:8080/` → 验证实时字幕、五类笔记、RAG 追问、卡片与 `.apkg` 导出
+
 ## 6. ASR 契约与实测（2026-12-02 已接入 FunASR）
 
 ### 契约
@@ -67,7 +73,7 @@ python tests/run_all.py
   - 标点：`damo/punc_ct-transformer_zh-cn-common-vocab272727-onnx`（支持 `--no-punc` 独立关闭）
 - **CPU int8 推理，额外 GPU 显存占用 0 MiB**，避免与本机 8GB 显存上的 7B LLM 抢资源。
 - **DCU 交付说明**：海光 DCU 上没有 CUDA（`faster-whisper` / `ctranslate2` 无法加速），FunASR 支持 PyTorch-ROCm（DCU 官方适配）与 CPU ONNXRuntime；**当前仅在本地 Windows CPU 上实测通过，DCU 平台属于「依据文档，未实测」**。
-- ASR 与评测依赖独立维护在 `requirements-asr.txt`（核心 `requirements.txt` 保持 5 项不污染），离线打包命令：
+- ASR 与评测依赖独立维护在 `requirements-asr.txt`（核心 `requirements.txt` 保持 6 项不污染），离线打包命令：
   `pip download -r requirements-asr.txt -d wheelhouse && pip install --no-index --find-links wheelhouse -r requirements-asr.txt`。
 
 ### 回退后端：为什么保留 `--backend whisper` 而不用 faster-whisper-server
