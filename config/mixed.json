@@ -1,0 +1,14 @@
+{
+  "_note": "混合模式：ASR 走本地 FunASR 服务（OpenAI /v1/audio/transcriptions 兼容接口），LLM 走云端环境变量配置，零明文 Key。",
+  "profile": "mixed",
+  "asr": {
+    "base_url": "http://127.0.0.1:8000/v1",
+    "api_key": "EMPTY",
+    "model_name": "paraformer-zh"
+  },
+  "llm": {
+    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "api_key_env": "DASHSCOPE_API_KEY",
+    "model_name": "qwen-plus"
+  }
+}

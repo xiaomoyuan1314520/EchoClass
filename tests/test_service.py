@@ -1,6 +1,7 @@
 """服务装配测试：三线程生命周期、降级启动与停止时不丢在飞窗口。"""
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import threading
@@ -14,10 +15,11 @@ import openai
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from app import validators  # noqa: E402
+from app import pipeline, validators  # noqa: E402
 from app.audio_source import AudioChunk  # noqa: E402
+from app.client import build_clients  # noqa: E402
 from app.service import build_service  # noqa: E402
-from app.settings import Endpoint, Settings  # noqa: E402
+from app.settings import Endpoint, Settings, load_settings  # noqa: E402
 
 
 def make_settings(api_key: str = "unit-key") -> Settings:
@@ -213,6 +215,35 @@ def test_service_first_window_waits_for_second_segment() -> None:
         assert service.delivered
         assert service.delivered[0]["seq_range"] == (1, 2)
         service.stop(timeout=3)
+
+
+def test_mixed_profile_loads_and_degrades_without_llm_key() -> None:
+    prev = os.environ.pop("DASHSCOPE_API_KEY", None)
+    try:
+        settings = load_settings("mixed")
+        assert settings.profile == "mixed"
+        assert settings.asr.has_key is True
+        assert settings.asr.api_key == "EMPTY"
+        assert settings.asr.model_name == "paraformer-zh"
+        assert settings.llm.has_key is False
+        assert settings.llm.api_key_env == "DASHSCOPE_API_KEY"
+
+        client_llm, _ = build_clients(settings.llm, settings.asr)
+        res = pipeline.recon_window(
+            client_llm, 0.0, 4.0, [{"start_ts": 0.0, "end_ts": 4.0, "speaker": "", "text": "二次函数"}]
+        )
+        assert not res.ok and res.reason == "degraded"
+        assert "DASHSCOPE_API_KEY" in (res.message or "")
+
+        service = build_service(settings, llm_client=client_llm, asr_client=StubClient())
+        health = service.healthz()
+        assert health["degraded"] is True
+        assert "LLM 缺少访问凭据" in (health["reason"] or "")
+        assert "ASR 缺少访问凭据" not in (health["reason"] or "")
+        service.stop(timeout=2)
+    finally:
+        if prev is not None:
+            os.environ["DASHSCOPE_API_KEY"] = prev
 
 
 def main() -> int:

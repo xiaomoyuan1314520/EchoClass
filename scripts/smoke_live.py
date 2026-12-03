@@ -59,8 +59,8 @@ def _print_case(name: str, prompt_name: str, user_content: str) -> None:
     print(user_content)
 
 
-def dry_run() -> None:
-    settings = load_settings()
+def dry_run(profile: str | None = None) -> None:
+    settings = load_settings(profile)
     print(f"DRY-RUN profile={settings.profile}")
     _print_endpoint("llm", settings.llm)
     _print_endpoint("asr", settings.asr)
@@ -87,8 +87,8 @@ def _print_result(name: str, result) -> None:
     print(result.report.text())
 
 
-def live() -> None:
-    settings = load_settings()
+def live(profile: str | None = None) -> None:
+    settings = load_settings(profile)
     print(f"LIVE profile={settings.profile}")
     _print_endpoint("llm", settings.llm)
     _print_endpoint("asr", settings.asr)
@@ -111,11 +111,12 @@ def live() -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="EchoClass 真模型冒烟")
     parser.add_argument("--live", action="store_true", help="真正调用模型；默认 dry-run")
+    parser.add_argument("--profile", default=None, help="指定配置 profile（如 dev / local / mixed / dcu）")
     args = parser.parse_args()
     if args.live:
-        live()
+        live(args.profile)
     else:
-        dry_run()
+        dry_run(args.profile)
     return 0
 
 
