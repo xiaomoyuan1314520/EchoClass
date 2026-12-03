@@ -597,3 +597,110 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   0%, 100% { stroke-width: 1.8; }
   50% { stroke-width: 3; }
 }
+
+/* ------------------------------------------------------------------ 中栏核心要点精讲 */
+.core-summary-block {
+  margin-bottom: 16px;
+}
+
+.core-section-title {
+  margin: 0 0 10px;
+  font-size: 0.94em;
+  font-weight: 700;
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.core-card {
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: 10px;
+  padding: 11px 13px;
+  margin-bottom: 10px;
+  background: var(--surface-alt);
+}
+
+.core-card-theorem { border-left-color: #7c3aed; }
+.core-card-concept { border-left-color: #2563eb; }
+.core-card-formula { border-left-color: #0891b2; }
+.core-card-emphasis { border-left-color: #d97706; }
+.core-card-todo { border-left-color: #059669; }
+
+.core-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.core-card-title {
+  font-weight: 700;
+  font-size: 0.98em;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.core-summary-lead {
+  font-size: 0.88em;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 9px;
+  margin-bottom: 8px;
+  line-height: 1.5;
+}
+
+.core-bullet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.core-bullet-btn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-weight: 500;
+  font-size: 0.86em;
+  line-height: 1.5;
+}
+.core-bullet-btn:hover {
+  border-color: var(--accent);
+}
+
+.core-leaves {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.core-leaf-chip {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-size: 0.82em;
+  background: var(--drop-bg);
+  color: var(--drop-ink);
+  border: 1px solid var(--drop-border);
+}
+
+.notes-divider {
+  margin: 14px 0 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  font-size: 0.82em;
+  color: var(--muted);
+  font-weight: 600;
+}

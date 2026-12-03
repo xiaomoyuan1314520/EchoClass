@@ -396,7 +396,7 @@ class LessonManager:
         if cur:
             batches.append(cur)
 
-        added = 0
+        new_views: list[dict] = []
         last_message: str | None = None
         for batch in batches:
             w_start = min(float(s["start_ts"]) for s in batch)
@@ -410,7 +410,14 @@ class LessonManager:
                 }
                 for s in batch
             ]
-            res = pipeline.recon_window(self._llm_client, w_start, w_end, payload_segs)
+            res = pipeline.recon_window(
+                self._llm_client,
+                w_start,
+                w_end,
+                payload_segs,
+                max_attempts=3,
+                budget_sec=max(pipeline.RECON_BUDGET, 25.0),
+            )
             if res.ok and res.data is not None:
                 view = {
                     "window_start": w_start,
@@ -419,13 +426,26 @@ class LessonManager:
                     "data": res.data,
                     "banners": [],
                 }
-                self._store.append_window_view(lesson_id, view)
-                self._broadcast(lesson_id, {"type": "window", "lesson_id": lesson_id, "view": view})
-                added += 1
+                new_views.append(view)
             else:
                 last_message = res.message
-        if added > 0:
-            return {"ok": True, "windows_added": added, "message": f"已整理 {added} 个窗口笔记"}
+        if new_views:
+            self._store.replace_window_views(lesson_id, new_views)
+            self._broadcast(
+                lesson_id,
+                {"type": "snapshot", "lesson_id": lesson_id, "window_views": new_views, "segments": segs},
+            )
+            try:
+                self.generate_mindmap(lesson_id)
+            except Exception:  # noqa: BLE001
+                pass
+            return {"ok": True, "windows_added": len(new_views), "message": f"已整理 {len(new_views)} 个窗口笔记"}
+        try:
+            mm_res = self.generate_mindmap(lesson_id)
+            if mm_res.get("ok"):
+                return {"ok": True, "windows_added": 0, "message": "已基于整课语义更新核心要点精讲与思维导图"}
+        except Exception:  # noqa: BLE001
+            pass
         return {"ok": False, "windows_added": 0, "message": last_message or "笔记整理未通过校验，请重试。"}
 
     def _run_cards_job(self, lesson_id: str, notes: dict, *, auto_reconstruct: bool = False) -> None:

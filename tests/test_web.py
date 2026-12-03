@@ -332,6 +332,11 @@ def test_fast_segment_broadcast_cards_reconstruct_and_empty_job_shape() -> None:
             assert state["job"]["status"] == "done"
             assert state["cards"]["data"]["card_count"] == 1
             assert len(store.get_window_views(lid)) == 1
+
+            # 重复执行 reconstruct_lesson 应原子替换而不产生重复窗口
+            recon_again = manager.reconstruct_lesson(lid)
+            assert recon_again["ok"] is True
+            assert len(store.get_window_views(lid)) == 1
         finally:
             unsub()
 

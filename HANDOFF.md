@@ -9,7 +9,7 @@
 本仓库已交付完整端到端闭环：**提示词层 + 调用契约 + 校验器 + 业务编排 + 本地 FunASR 适配 + SQLite/FastAPI/WS 网关 + 零构建无障碍前端 (`web/`)**。
 最终交付形态是 **DCU 本地部署（vLLM + 本地 ASR）**，开发期可用云端或本机 Ollama。
 
-## 2. 仓库结构（E:\EchoClass，23 个测试套件 / 151 个用例全绿）
+## 2. 仓库结构（E:\EchoClass，23 个测试套件 / 152 个用例全绿）
 
 ```
 prompts/    01 语义重构 / 02 RAG 追问 / 03 复习卡片 / 04 ASR 纠错 ← 只读，单一真相源
@@ -67,7 +67,8 @@ requirements-asr.txt ASR 服务与评测依赖（解决 A4）
 | 38 最终收尾与文档同步 | `b9e0eb9`：`_normalize_rag` 新增唯一 `direct` 引用确定性前置排序；完成 `README.md`、`DELIVERY.md`、`HANDOFF.md` 全量收尾同步 |
 | 39 实测精度与符号优化 | `1dc64bf`：`_normalize_rag` 按 1 位小数对齐浮点切片戳修复真实录音 `[G3]`；`validate_notes` 兼容切块边界句号消除 `[R4]` 跨段误杀；`max_chunk` 调至 `6.0s`；`asr_server.py` 新增按术语表按需启用的数学口语符号规范化（支持 `lim`/`f(x)`/`θ`/`δ` 等） |
 | 40~41 三栏一体化工作台 | `a06c346` / `26c7273`：精简前端为三栏一体化工作台（左实时转写、中结构化总结、右动态生长离线 SVG 思维导图），支持流式绘制、10s 自动同步与节点跳回原话 |
-| 42 整课 AI 逻辑导图引擎 | 本批：新增 `app/mindmap.py`、`mindmap_cache` 持久化与 `POST /api/lessons/{id}/mindmap`，通读整课去噪提炼 2~3 层逻辑导图并彻底移除原始 ASR 碎句堆砌；`tests/test_mindmap.py` + `tests/test_web.py` 补充全套单测，并在 21 段高数真录音上由本机 7B 一次跑通 |
+| 42 整课 AI 逻辑导图引擎 | `efcc641`：新增 `app/mindmap.py`、`mindmap_cache` 持久化与 `POST /api/lessons/{id}/mindmap`，通读整课去噪提炼 2~3 层逻辑导图并彻底移除原始 ASR 碎句堆砌；`tests/test_mindmap.py` + `tests/test_web.py` 补充全套单测，并在 21 段高数真录音上由本机 7B 一次跑通 |
+| 43 强化中栏核心要点精讲 | 本批：`app/pipeline.py` 新增 `_normalize_notes`（关键词长度/数量与顺序 id 确定性规整，不改动正文与原文），`app/store.py` + `app/web.py` 将 `reconstruct_lesson` 升级为原子替换去重并联动刷新导图；`app/mindmap.py` 增加每分支一句话精讲 `summary`，中栏顶部直接展示整课完整定理/条件/结论精讲与原话回跳 |
 
 ## 5. B1 实测对比硬数据（2026-12-02）
 

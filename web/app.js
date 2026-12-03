@@ -22,6 +22,13 @@ const SHORT_CAT_TITLES = {
 const LEVEL_LABELS = { degraded: "服务降级", error: "重构异常", dropped: "积压漏段" };
 const MARKER_LABELS = { repeat: "重复强调", slow: "放慢语速", explicit: "明确点出", board: "板书" };
 const BASIS_LABELS = { student_asked: "学生提问", teacher_hinted: "教师提示", knowledge_point: "知识点延伸" };
+const KIND_LABELS = {
+  concept: "核心概念",
+  theorem: "定理性质",
+  formula: "公式推导",
+  emphasis: "重点强调",
+  todo: "作业待办",
+};
 const RAG_STATUS_LABELS = { answered: "已完整回答", partial: "部分覆盖", not_covered: "课堂未提及" };
 const DIFF_LABELS = { easy: "简单", medium: "中等", hard: "困难" };
 
@@ -201,63 +208,125 @@ function renderSubtitles() {
   }
 }
 
+function renderCoreSummarySection() {
+  const ai = state.mindmapCache && state.mindmapCache.data;
+  if (!ai || !Array.isArray(ai.branches) || !ai.branches.length) return "";
+
+  let branches = ai.branches;
+  if (state.notesFilter === "todos") {
+    branches = branches.filter((br) => br && br.kind === "todo");
+  } else if (state.notesFilter === "important") {
+    branches = branches.filter((br) => br && br.kind !== "todo");
+  }
+  if (!branches.length) return "";
+
+  const cardsHtml = branches.map((br) => {
+    const kind = KIND_LABELS[br.kind] ? br.kind : "concept";
+    const span = (br.start_ts != null && br.end_ts != null)
+      ? `<button type="button" class="tag" data-jump-start="${br.start_ts}" data-jump-end="${br.end_ts}" title="定位左侧原话">[${fmtTime(br.start_ts)}–${fmtTime(br.end_ts)}]</button>`
+      : "";
+    const summaryHtml = br.summary
+      ? `<div class="core-summary-lead">${escapeHtml(br.summary)}</div>`
+      : "";
+    const bulletsHtml = (br.children || []).map((ch) => {
+      const chJump = (ch.start_ts != null && ch.end_ts != null)
+        ? ` data-jump-start="${ch.start_ts}" data-jump-end="${ch.end_ts}"`
+        : "";
+      const timeTag = (ch.start_ts != null && ch.end_ts != null)
+        ? `<span class="tag">${fmtTime(ch.start_ts)}</span>`
+        : "";
+      const leavesHtml = (ch.children && ch.children.length)
+        ? `<div class="core-leaves">${ch.children.map((lf) => `<span class="core-leaf-chip">${escapeHtml(lf.label)}</span>`).join("")}</div>`
+        : "";
+      return (
+        `<button type="button" class="core-bullet-btn"${chJump} title="点击定位左侧原话">` +
+        `<div>${timeTag}${escapeHtml(ch.label)}</div>${leavesHtml}</button>`
+      );
+    }).join("");
+    return (
+      `<div class="core-card core-card-${kind}">` +
+      `<div class="core-card-head">` +
+      `<div class="core-card-title"><span class="tag tag-accent">${escapeHtml(KIND_LABELS[kind])}</span><span>${escapeHtml(br.label)}</span></div>` +
+      `${span}</div>${summaryHtml}` +
+      (bulletsHtml ? `<div class="core-bullet-list">${bulletsHtml}</div>` : "") +
+      `</div>`
+    );
+  }).join("");
+
+  return (
+    `<div class="core-summary-block">` +
+    `<h3 class="core-section-title"><span>核心要点精讲（${escapeHtml(ai.title || "整课提炼")}）</span>` +
+    `<span class="meta-hint">自动拼接断句去噪，点击条目回跳原话</span></h3>` +
+    `${cardsHtml}</div>`
+  );
+}
+
 function renderNotes() {
   $("winCount").textContent = `${state.windowViews.length} 窗`;
   const el = $("notesList");
+  const coreHtml = renderCoreSummarySection();
   const views = state.windowViews.filter((v) => v && (v.display_data || v.data));
-  if (!views.length) {
-    el.innerHTML = '<div class="empty-state">等待首窗语义重构完成（约收集 2 段或 8 秒连续语音后触发首窗，之后每 30 秒滚动推进）。</div>';
+  if (!views.length && !coreHtml) {
+    el.innerHTML = '<div class="empty-state">等待首窗语义重构完成（约收集 2 段或 8 秒连续语音后触发首窗，之后每 30 秒滚动推进；也可点击「整理笔记」立即补全）。</div>';
     return;
   }
 
-  const combined = { key_points: [], definitions: [], emphasis: [], todos: [], prequestion: [] };
-  for (const view of views) {
-    const src = (state.subtitleMode === "display" && view.display_data) ? view.display_data : view.data;
-    if (!src) continue;
-    for (const [cat] of CATEGORIES) {
-      for (const item of src[cat] || []) {
-        combined[cat].push(item);
-      }
-    }
-  }
-
-  let visibleCats = CATEGORIES;
-  if (state.notesFilter === "important") {
-    visibleCats = CATEGORIES.filter(([k]) => k === "key_points" || k === "definitions" || k === "emphasis");
-  } else if (state.notesFilter === "todos") {
-    visibleCats = CATEGORIES.filter(([k]) => k === "todos");
-  }
-
-  el.innerHTML = visibleCats.map(([key, title]) => {
-    const items = combined[key] || [];
-    const body = items.length ? items.map((item) => {
-      let mainHtml = "";
-      let subHtml = "";
-      if (key === "definitions") {
-        mainHtml = `${escapeHtml(item.term)}：${escapeHtml(item.statement)}`;
-        subHtml = item.formula_or_latex ? `公式：<code>${escapeHtml(item.formula_or_latex)}</code>` : "";
-      } else {
-        mainHtml = escapeHtml(item.text);
-        if (key === "key_points" && Array.isArray(item.keywords)) {
-          subHtml = item.keywords.map((kw) => `<span class="tag">${escapeHtml(kw)}</span>`).join("");
-        } else if (key === "emphasis") {
-          subHtml = `<span class="tag tag-warn">${escapeHtml(MARKER_LABELS[item.marker] || item.marker)}</span>`;
-        } else if (key === "todos") {
-          subHtml = item.due_hint ? `截止：${escapeHtml(item.due_hint)}` : "截止：课堂未说明";
-        } else if (key === "prequestion") {
-          subHtml = `<span class="tag tag-accent">${escapeHtml(BASIS_LABELS[item.basis] || item.basis)}</span>`;
+  let windowsHtml = "";
+  if (views.length) {
+    const combined = { key_points: [], definitions: [], emphasis: [], todos: [], prequestion: [] };
+    for (const view of views) {
+      const src = (state.subtitleMode === "display" && view.display_data) ? view.display_data : view.data;
+      if (!src) continue;
+      for (const [cat] of CATEGORIES) {
+        for (const item of src[cat] || []) {
+          combined[cat].push(item);
         }
       }
-      return (
-        `<div class="note-card">` +
-        `<div class="note-main"><span class="tag">${escapeHtml(item.id)}</span>${mainHtml}</div>` +
-        (subHtml ? `<div class="note-sub">${subHtml}</div>` : "") +
-        `<button type="button" class="evidence-btn" data-jump-start="${item.start_ts}" data-jump-end="${item.end_ts}" title="点击定位左侧对应时间字幕">` +
-        `定位原文 [${fmtTime(item.start_ts)}–${fmtTime(item.end_ts)}]：${renderHighlighted(item.evidence)}</button></div>`
-      );
-    }).join("") : '<div class="empty-state">本类暂无条目</div>';
-    return `<div class="cat-block"><h3 class="cat-title">${escapeHtml(title)}</h3>${body}</div>`;
-  }).join("");
+    }
+
+    let visibleCats = CATEGORIES;
+    if (state.notesFilter === "important") {
+      visibleCats = CATEGORIES.filter(([k]) => k === "key_points" || k === "definitions" || k === "emphasis");
+    } else if (state.notesFilter === "todos") {
+      visibleCats = CATEGORIES.filter(([k]) => k === "todos");
+    }
+
+    windowsHtml = visibleCats.map(([key, title]) => {
+      const items = combined[key] || [];
+      const body = items.length ? items.map((item) => {
+        let mainHtml = "";
+        let subHtml = "";
+        if (key === "definitions") {
+          mainHtml = `${escapeHtml(item.term)}：${escapeHtml(item.statement)}`;
+          subHtml = item.formula_or_latex ? `公式：<code>${escapeHtml(item.formula_or_latex)}</code>` : "";
+        } else {
+          mainHtml = escapeHtml(item.text);
+          if (key === "key_points" && Array.isArray(item.keywords)) {
+            subHtml = item.keywords.map((kw) => `<span class="tag">${escapeHtml(kw)}</span>`).join("");
+          } else if (key === "emphasis") {
+            subHtml = `<span class="tag tag-warn">${escapeHtml(MARKER_LABELS[item.marker] || item.marker)}</span>`;
+          } else if (key === "todos") {
+            subHtml = item.due_hint ? `截止：${escapeHtml(item.due_hint)}` : "截止：课堂未说明";
+          } else if (key === "prequestion") {
+            subHtml = `<span class="tag tag-accent">${escapeHtml(BASIS_LABELS[item.basis] || item.basis)}</span>`;
+          }
+        }
+        return (
+          `<div class="note-card">` +
+          `<div class="note-main"><span class="tag">${escapeHtml(item.id)}</span>${mainHtml}</div>` +
+          (subHtml ? `<div class="note-sub">${subHtml}</div>` : "") +
+          `<button type="button" class="evidence-btn" data-jump-start="${item.start_ts}" data-jump-end="${item.end_ts}" title="点击定位左侧对应时间字幕">` +
+          `定位原文 [${fmtTime(item.start_ts)}–${fmtTime(item.end_ts)}]：${renderHighlighted(item.evidence)}</button></div>`
+        );
+      }).join("") : '<div class="empty-state">本类暂无条目</div>';
+      return `<div class="cat-block"><h3 class="cat-title">${escapeHtml(title)}</h3>${body}</div>`;
+    }).join("");
+  }
+
+  const divider = (coreHtml && windowsHtml)
+    ? '<div class="notes-divider">分窗原文笔记（严格逐字溯源）</div>'
+    : "";
+  el.innerHTML = coreHtml + divider + windowsHtml;
 }
 
 function jumpToSubtitle(startTs, endTs) {
@@ -789,6 +858,7 @@ async function requestAiMindmap({ silent = false } = {}) {
     if (res && res.mindmap) {
       state.mindmapCache = res.mindmap;
       state.mindmapDirty = false;
+      renderNotes();
       renderMindmap({ force: true });
     } else if (res && !res.ok && !silent) {
       alert(res.message || "AI 生成导图失败");
@@ -1087,6 +1157,7 @@ function connectStreamWs(lessonId) {
       state.mindmapCache = msg.mindmap;
       state.mindmapDirty = false;
       state.mindmapCountdown = 10;
+      renderNotes();
       renderMindmap({ force: true });
     } else if (msg.type === "status") {
       if (state.currentLesson) state.currentLesson.status = msg.status;

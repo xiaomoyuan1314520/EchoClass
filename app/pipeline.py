@@ -124,6 +124,41 @@ def _attempt(client: OpenAIClient, prompt: str, user_content: str,
                           was_normalized=was_normalized)
 
 
+def _normalize_notes(data: dict) -> tuple[dict, bool, bool]:
+    """仅做顺序 id 纠偏与 key_points.keywords 长度/去重截断（≤5 项且每项 ≤8 字），绝不改动正文与 evidence 原文。"""
+    if not isinstance(data, dict):
+        return data, False, False
+    changed = False
+    for category, prefix in validators.NOTE_CATEGORIES.items():
+        items = data.get(category)
+        if not isinstance(items, list):
+            continue
+        for index, item in enumerate(items, start=1):
+            if not isinstance(item, dict):
+                continue
+            expected_id = f"{prefix}_{index:02d}"
+            if item.get("id") != expected_id:
+                item["id"] = expected_id
+                changed = True
+            if category == "key_points" and isinstance(item.get("keywords"), list):
+                cleaned_kws: list[str] = []
+                seen_kws: set[str] = set()
+                for raw_kw in item["keywords"]:
+                    kw = str(raw_kw or "").strip()
+                    if len(kw) > 8:
+                        kw = kw[:8].rstrip("，。、,;；:： ")
+                    if not kw or kw in seen_kws:
+                        continue
+                    seen_kws.add(kw)
+                    cleaned_kws.append(kw)
+                    if len(cleaned_kws) >= 5:
+                        break
+                if cleaned_kws and cleaned_kws != item["keywords"]:
+                    item["keywords"] = cleaned_kws
+                    changed = True
+    return data, changed, False
+
+
 def recon_window(client: OpenAIClient, window_start: float, window_end: float,
                  segments: list[dict], max_attempts: int = 2,
                  budget_sec: float = RECON_BUDGET,
@@ -133,6 +168,7 @@ def recon_window(client: OpenAIClient, window_start: float, window_end: float,
     return _attempt(client, load_prompt("recon"), raw,
                     lambda data: validators.validate_notes(raw, data),
                     DEFAULT_OPTIONS["recon"], max_attempts,
+                    normalize=_normalize_notes,
                     budget_sec=budget_sec, stop_event=stop_event)
 
 

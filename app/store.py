@@ -367,6 +367,31 @@ class LessonStore:
                 ),
             )
 
+    def replace_window_views(self, lesson_id: str, views: list[dict]) -> None:
+        """原子替换单节课全部窗口视图，避免重复整理笔记产生冗余条或保留旧错误横幅。"""
+        now = time.time()
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM window_views WHERE lesson_id = ?", (lesson_id,))
+            for view in views:
+                seq_range = view.get("seq_range") or (None, None)
+                seq_start = int(seq_range[0]) if len(seq_range) >= 2 and seq_range[0] is not None else None
+                seq_end = int(seq_range[1]) if len(seq_range) >= 2 and seq_range[1] is not None else None
+                conn.execute(
+                    """
+                    INSERT INTO window_views(lesson_id, seq_start, seq_end, window_start, window_end, view_json, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        lesson_id,
+                        seq_start,
+                        seq_end,
+                        view.get("window_start"),
+                        view.get("window_end"),
+                        json.dumps(view, ensure_ascii=False),
+                        now,
+                    ),
+                )
+
     def get_window_views(self, lesson_id: str) -> list[dict]:
         with self._lock, closing(self._connect()) as conn:
             rows = conn.execute(

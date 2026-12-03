@@ -302,6 +302,42 @@ def test_r4_allows_omitting_chunk_boundary_period_only() -> None:
     assert any(e.startswith("[R4]") for e in bad_rep.errors)
 
 
+def test_normalize_notes_trims_keywords_and_fixes_ids_without_touching_content() -> None:
+    from app.pipeline import _normalize_notes
+
+    obj = {
+        "schema_version": "1.0",
+        "window_start_ts": 0.0,
+        "window_end_ts": 10.0,
+        "coverage": "partial",
+        "key_points": [
+            {
+                "id": "kp_09",
+                "text": "若函数一阶导数非负则函数在区间单调递增",
+                "evidence": "函数在区间内一阶导数大于等于零单调递增",
+                "keywords": ["单调递增条件说明较长词条", "导数非负", "导数非负", "有限点", "闭区间连续", "开区间可导", "多余第七词"],
+                "start_ts": 0.0,
+                "end_ts": 10.0,
+            }
+        ],
+        "definitions": [],
+        "emphasis": [],
+        "todos": [],
+        "prequestion": [],
+    }
+    raw = "WINDOW: 0.0-10.0\n[0.0-10.0] 函数在区间内一阶导数大于等于零单调递增。\n"
+    normed, changed, force_retry = _normalize_notes(copy.deepcopy(obj))
+    assert changed is True and force_retry is False
+    kp = normed["key_points"][0]
+    assert kp["id"] == "kp_01"
+    assert len(kp["keywords"]) == 5
+    assert all(1 <= len(kw) <= 8 for kw in kp["keywords"])
+    assert kp["text"] == obj["key_points"][0]["text"]
+    assert kp["evidence"] == obj["key_points"][0]["evidence"]
+    rep = validators.validate_notes(raw, normed)
+    assert rep.ok, f"规整后应通过校验: {rep.errors}"
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

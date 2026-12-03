@@ -46,6 +46,7 @@ def test_sanitize_mindmap_cleans_invalid_nodes_and_clamps_timestamps() -> None:
             {
                 "label": "定理一：单调性判定",
                 "kind": "unknown_kind",
+                "summary": "若闭区间连续开区间可导且导数非负仅有限点为零则函数在闭区间单调递增。" * 3,
                 "start_ts": -5.0,
                 "end_ts": 999.0,
                 "children": [
@@ -69,6 +70,7 @@ def test_sanitize_mindmap_cleans_invalid_nodes_and_clamps_timestamps() -> None:
     assert cleaned["title"] == "高数课程"
     br = cleaned["branches"][0]
     assert br["kind"] == "concept"
+    assert br["summary"] is not None and br["summary"].endswith("…") and len(br["summary"]) == 72
     assert br["start_ts"] == 0.0 and br["end_ts"] == 42.4
     assert len(br["children"]) == 1
     ch = br["children"][0]

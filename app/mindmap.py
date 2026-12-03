@@ -26,11 +26,12 @@ MINDMAP_SYSTEM_PROMPT = """你是一位专门服务听障学生的课堂知识�
     {
       "label": "一级主题分支（如：定理一：单调性判定，4~18字）",
       "kind": "theorem | concept | formula | emphasis | todo",
+      "summary": "一句话讲清本模块的完整前提条件与核心结论（14~48字）",
       "start_ts": 0.0,
       "end_ts": 42.4,
       "children": [
         {
-          "label": "二级核心要点（完整通顺一句话，8~28字）",
+          "label": "二级核心要点（必须完整自洽，兼顾条件与结论，8~32字）",
           "start_ts": 12.6,
           "end_ts": 38.8,
           "children": [
@@ -204,6 +205,7 @@ def _sanitize_mindmap(
         kind = str(br.get("kind") or "concept").strip().lower()
         if kind not in VALID_KINDS:
             kind = "concept"
+        br_summary = _clean_label(br.get("summary"), max_len=72)
         br_s, br_e = _clamp_span(br, min_ts, max_ts, min_ts, max_ts)
 
         children_l2: list[dict] = []
@@ -252,6 +254,7 @@ def _sanitize_mindmap(
         branches.append({
             "label": br_label,
             "kind": kind,
+            "summary": br_summary,
             "start_ts": br_s,
             "end_ts": br_e,
             "children": children_l2,
