@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import os
 import socket
-import ssl
 import sys
 import threading
 import time
@@ -77,7 +76,6 @@ for _p in (str(RES_ROOT), str(SCRIPTS_DIR)):
 import uvicorn  # noqa: E402
 
 import asr_server  # noqa: E402
-import net_utils  # noqa: E402
 from app.client import OpenAIClient  # noqa: E402
 from app.settings import (  # noqa: E402
     Endpoint,
@@ -103,13 +101,7 @@ def _pick_free_port(preferred: int) -> int:
 
 
 def _wait_http_ok(url: str, timeout_sec: float = 12.0) -> bool:
-    handlers: list[urllib.request.BaseHandler] = [urllib.request.ProxyHandler({})]
-    if url.startswith("https://"):
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        handlers.append(urllib.request.HTTPSHandler(context=ctx))
-    opener = urllib.request.build_opener(*handlers)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
         try:
@@ -215,20 +207,15 @@ def _start_uvicorn_thread(
     host: str,
     port: int,
     name: str,
-    ssl_certfile: Path | None = None,
-    ssl_keyfile: Path | None = None,
 ) -> tuple[_ThreadSafeServer, threading.Thread]:
-    kwargs: dict = {
-        "host": host,
-        "port": port,
-        "log_level": "warning",
-        "log_config": None,
-        "access_log": False,
-    }
-    if ssl_certfile and ssl_keyfile:
-        kwargs["ssl_certfile"] = str(ssl_certfile)
-        kwargs["ssl_keyfile"] = str(ssl_keyfile)
-    config = uvicorn.Config(asgi_app, **kwargs)
+    config = uvicorn.Config(
+        asgi_app,
+        host=host,
+        port=port,
+        log_level="warning",
+        log_config=None,
+        access_log=False,
+    )
     server = _ThreadSafeServer(config)
     thread = threading.Thread(target=server.run, name=name, daemon=True)
     thread.start()
@@ -243,28 +230,9 @@ def _open_folder(path: Path) -> None:
         webbrowser.open(path.as_uri())
 
 
-def _draw_qr_on_canvas(canvas, url: str, target_px: int = 160) -> None:
-    import segno
-
-    matrix = segno.make(url, error="m").matrix
-    rows = len(matrix)
-    border = 2
-    modules = rows + border * 2
-    cell = max(2, target_px // modules)
-    size = modules * cell
-    canvas.config(width=size, height=size, bg="#ffffff", highlightthickness=1, highlightbackground="#d0d5dd")
-    for r_idx, row in enumerate(matrix):
-        y0 = (r_idx + border) * cell
-        for c_idx, val in enumerate(row):
-            if val:
-                x0 = (c_idx + border) * cell
-                canvas.create_rectangle(x0, y0, x0 + cell, y0 + cell, fill="#101828", outline="")
-
-
 def _run_tk_panel(
     *,
     web_url: str,
-    lan_info: dict,
     data_dir: Path,
     asr_state: dict[str, str],
     no_browser: bool,
@@ -273,45 +241,26 @@ def _run_tk_panel(
     import tkinter as tk
     from tkinter import ttk
 
-    lan_url = str(lan_info.get("primary_url") or "")
-    show_qr = bool(lan_info.get("lan_enabled") and lan_url)
-
     root = tk.Tk()
     root.title("EchoClass 桌面控制面板")
-    root.geometry("480x465" if show_qr else "460x260")
+    root.geometry("460x260")
     root.resizable(False, False)
 
     frame = ttk.Frame(root, padding=18)
     frame.pack(fill=tk.BOTH, expand=True)
 
     ttk.Label(frame, text="EchoClass · 实时课堂语义重构工作台", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w")
-    ttk.Label(frame, text=f"电脑端：{web_url}", foreground="#0b5fff").pack(anchor="w", pady=(6, 2))
+    ttk.Label(frame, text=f"工作台地址：{web_url}", foreground="#0b5fff").pack(anchor="w", pady=(6, 2))
 
     asr_var = tk.StringVar(value=f"语音识别：{asr_state['status']}")
     ttk.Label(frame, textvariable=asr_var).pack(anchor="w", pady=2)
 
-    if show_qr:
-        qr_box = ttk.LabelFrame(frame, text="手机扫码实时同屏（连同一 Wi-Fi 或电脑热点）", padding=10)
-        qr_box.pack(fill=tk.X, pady=(10, 8))
-        canvas = tk.Canvas(qr_box)
-        canvas.pack()
-        try:
-            _draw_qr_on_canvas(canvas, lan_url, target_px=154)
-        except Exception:  # noqa: BLE001
-            pass
-        ttk.Label(qr_box, text=lan_url, foreground="#0b5fff").pack(pady=(6, 0))
-        ttk.Label(
-            qr_box,
-            text="手机扫码看字幕/总结/思维导图，网页右上角「📱 手机同屏」也可重看",
-            foreground="#475467",
-        ).pack(pady=(2, 0))
-    else:
-        ttk.Label(
-            frame,
-            text="提示：首次使用可在浏览器右上角「⚙ 模型设置」填写 DeepSeek 等任意 API Key。",
-            wraplength=420,
-            foreground="#475467",
-        ).pack(anchor="w", pady=(6, 12))
+    ttk.Label(
+        frame,
+        text="提示：首次使用可在浏览器右上角「⚙ 模型设置」填写 DeepSeek 等任意 API Key。",
+        wraplength=420,
+        foreground="#475467",
+    ).pack(anchor="w", pady=(6, 12))
 
     btn_row = ttk.Frame(frame)
     btn_row.pack(fill=tk.X, pady=(6, 0))
@@ -346,8 +295,6 @@ def main() -> int:
     parser.add_argument("--asr-port", type=int, default=8000, help="内置 FunASR 优先端口")
     parser.add_argument("--data-dir", default=None, help="数据与用户配置目录")
     parser.add_argument("--user-config", default=None, help="用户模型配置 JSON 路径")
-    parser.add_argument("--local-only", action="store_true", help="仅绑定 127.0.0.1（关闭局域网手机扫码同屏）")
-    parser.add_argument("--https", action="store_true", help="生成自签 HTTPS 证书（允许手机端使用麦克风推流）")
     parser.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
     parser.add_argument("--headless", action="store_true", help="无窗口模式（用于命令行/冒烟验证）")
     parser.add_argument("--skip-asr", action="store_true", help="跳过内置 FunASR 加载（用于轻量健康检查）")
@@ -401,13 +348,7 @@ def main() -> int:
 
         threading.Thread(target=load_asr_backend, name="echoclass-asr-loader", daemon=True).start()
 
-    web_host = "127.0.0.1" if args.local_only else "0.0.0.0"
-    lan_info = net_utils.build_lan_info(web_host, web_port, https=args.https)
-    cert_file: Path | None = None
-    key_file: Path | None = None
-    if args.https:
-        cert_file, key_file = net_utils.ensure_self_signed_cert(data_dir / "certs")
-
+    web_host = "127.0.0.1"
     web_dir = RES_ROOT / "web"
     db_path = data_dir / "echoclass.db"
     web_app = create_app(
@@ -416,24 +357,20 @@ def main() -> int:
         static_dir=web_dir,
         user_config_path=user_config_path,
         current_preset=current_preset,
-        lan_info=lan_info,
     )
     web_srv, web_th = _start_uvicorn_thread(
         web_app,
         host=web_host,
         port=web_port,
         name="echoclass-web-http",
-        ssl_certfile=cert_file,
-        ssl_keyfile=key_file,
     )
     servers.append(web_srv)
     threads.append(web_th)
 
-    scheme = "https" if args.https else "http"
-    web_url = f"{scheme}://127.0.0.1:{web_port}/"
+    web_url = f"http://{web_host}:{web_port}/"
     asr_url = f"http://127.0.0.1:{asr_port}/"
-    _wait_http_ok(f"{scheme}://127.0.0.1:{web_port}/healthz", timeout_sec=15.0)
-    print(f"READY web_url={web_url} lan_url={lan_info.get('primary_url', '')} asr_url={asr_url}", flush=True)
+    _wait_http_ok(f"{web_url}healthz", timeout_sec=15.0)
+    print(f"READY web_url={web_url} asr_url={asr_url}", flush=True)
 
     def stop_all() -> None:
         for srv in servers:
@@ -454,7 +391,6 @@ def main() -> int:
     try:
         _run_tk_panel(
             web_url=web_url,
-            lan_info=lan_info,
             data_dir=data_dir,
             asr_state=asr_state,
             no_browser=args.no_browser,

@@ -906,53 +906,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   border-color: var(--drop-border);
 }
 
-/* ------------------------------------------------------------------ 手机同屏二维码与移动端三页签 */
-.modal-card-sm {
-  width: min(520px, 100%);
-}
-
-.qr-box {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 14px;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  background: #ffffff;
-  min-height: 220px;
-}
-
-.qr-box svg {
-  width: 210px;
-  height: 210px;
-  display: block;
-}
-
-.qr-url-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.qr-url-row input {
-  flex: 1;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--surface-alt);
-  font-size: 0.86em;
-}
-
-.phone-tips {
-  margin: 0;
-  padding-left: 20px;
-  font-size: 0.82em;
-  color: var(--muted);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
+/* ------------------------------------------------------------------ 窄窗口自适应三页签 */
 .mobile-tab-bar {
   display: none;
 }

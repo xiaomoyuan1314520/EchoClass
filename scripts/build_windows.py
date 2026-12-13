@@ -32,10 +32,9 @@ README_USER_TEXT = """EchoClass 实时课堂语义重构工作台（Windows 桌�
    - 本机免费离线模式：如电脑已启动 Ollama，直接点击「检测本机 Ollama」并选用本地模型，无需 API Key。
 3. 新建课程（可填写专业课术语表提升识别率），点击「开始上课（麦克风）」或「导入 WAV 试跑」即可查看左侧转写字幕、中间核心要点总结与右侧实时生长思维导图。
 
-手机扫码实时同屏（电脑主机 + 手机查看）：
-- 确保手机与电脑连在同一 Wi-Fi 或个人热点下；
-- 控制面板和工作台右上角「📱 手机同屏」会生成局域网二维码，手机扫码即可在竖屏三页签下实时同步看字幕、核心要点精讲与动态思维导图；
-- 手机浏览器支持点击「添加到主屏幕」以全屏应用形式打开；如无法打开，请检查 Windows 防火墙是否放行 EchoClass。
+语音识别模型：
+- 若本目录已包含 models 文件夹（离线版），语音转写全程在本机 CPU 运行，无需联网；
+- 若不包含，首次启动会自动联网下载约 1.1 GB 的 FunASR 模型，之后不再重复下载。
 
 数据与配置存放位置：
 - %LOCALAPPDATA%\\EchoClass\\echoclass.db       （课堂历史记录与笔记）
@@ -121,8 +120,6 @@ def build_package(*, bundle_models: bool = False, create_zip: bool = False) -> P
 
     hidden = [
         "asr_server",
-        "net_utils",
-        "segno",
         "modelscope.hub.snapshot_download",
         "uvicorn.logging",
         "uvicorn.loops.auto",

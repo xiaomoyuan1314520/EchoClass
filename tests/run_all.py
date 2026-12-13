@@ -22,8 +22,8 @@ import test_correction  # noqa: E402
 import test_deadlines  # noqa: E402
 import test_e2e_smoke  # noqa: E402
 import test_error_warn_coverage  # noqa: E402
-import test_lan_mobile  # noqa: E402
 import test_live_rules  # noqa: E402
+import test_local_only  # noqa: E402
 import test_metrics  # noqa: E402
 import test_mindmap  # noqa: E402
 import test_privacy  # noqa: E402
@@ -49,7 +49,7 @@ def main() -> int:
                 + test_validator_regressions.main() + test_types.main()
                 + test_asr.main() + test_asr_server.main() + test_scheduler.main()
                 + test_error_warn_coverage.main()
-                + test_lan_mobile.main()
+                + test_local_only.main()
                 + test_web.main()
                 + test_e2e_smoke.main())
     status = "全部通过" if failures == 0 else f"{failures} 个套件失败"

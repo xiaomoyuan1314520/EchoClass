@@ -1420,9 +1420,7 @@ async function startMicCapture() {
     return;
   }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    throw new Error(
-      "当前页面未在安全上下文运行（手机在 HTTP 局域网模式下默认仅可同步观看字幕与导图）。请在电脑端启动录音，或用 --https 启动后再试。"
-    );
+    throw new Error("当前浏览器不支持麦克风采集，请使用最新版 Chrome / Edge 通过本机地址打开工作台。");
   }
   const lid = await ensureActiveLesson();
   const stream = await navigator.mediaDevices.getUserMedia({
@@ -1815,85 +1813,6 @@ function bindEvents() {
       if (btn) setMobileTab(btn.dataset.mobileTab);
     });
   }
-  if ($("btnPhoneSync")) {
-    $("btnPhoneSync").addEventListener("click", () => openPhoneModal());
-  }
-  if ($("btnClosePhone")) {
-    $("btnClosePhone").addEventListener("click", () => closePhoneModal());
-  }
-  if ($("phoneModal")) {
-    $("phoneModal").addEventListener("click", (ev) => {
-      if (ev.target === $("phoneModal")) closePhoneModal();
-    });
-  }
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && $("phoneModal") && !$("phoneModal").classList.contains("hidden")) {
-      closePhoneModal();
-    }
-  });
-  if ($("btnCopyPhoneUrl")) {
-    $("btnCopyPhoneUrl").addEventListener("click", async () => {
-      const url = $("phoneUrlText") ? $("phoneUrlText").value : "";
-      if (!url) return;
-      try {
-        await navigator.clipboard.writeText(url);
-        $("btnCopyPhoneUrl").textContent = "已复制";
-        setTimeout(() => { $("btnCopyPhoneUrl").textContent = "复制链接"; }, 1200);
-      } catch {
-        $("phoneUrlText").select();
-        document.execCommand("copy");
-      }
-    });
-  }
-  if ($("phoneUrlChoices")) {
-    $("phoneUrlChoices").addEventListener("click", (ev) => {
-      const chip = ev.target.closest("button[data-lan-url]");
-      if (chip) openPhoneModal(chip.dataset.lanUrl);
-    });
-  }
-}
-
-async function openPhoneModal(selectedUrl = null) {
-  const modal = $("phoneModal");
-  if (!modal) return;
-  modal.classList.remove("hidden");
-  const qrBox = $("phoneQrBox");
-  const noteEl = $("phoneLanNote");
-  const choicesEl = $("phoneUrlChoices");
-  if (qrBox) qrBox.innerHTML = '<div class="empty-state">正在生成二维码…</div>';
-  try {
-    const query = selectedUrl ? `?url=${encodeURIComponent(selectedUrl)}` : "";
-    const info = await apiJson(`/api/lan-info${query}`);
-    if ($("phoneUrlText")) $("phoneUrlText").value = info.selected_url || info.primary_url || location.href;
-    if (qrBox) {
-      qrBox.innerHTML = info.qr_svg || '<div class="empty-state">未获取到二维码，请手动复制下方链接打开。</div>';
-    }
-    if (choicesEl) {
-      const urls = info.urls || [];
-      if (urls.length > 1) {
-        choicesEl.innerHTML = `<span>检测到多个网卡地址（扫码不通可切换）：</span>` + urls.map((u) => {
-          const active = u === info.selected_url ? " active" : "";
-          return `<button type="button" class="local-chip${active}" data-lan-url="${escapeHtml(u)}">${escapeHtml(u)}</button>`;
-        }).join("");
-        choicesEl.classList.remove("hidden");
-      } else {
-        choicesEl.classList.add("hidden");
-      }
-    }
-    if (noteEl) {
-      const warn = info.lan_enabled
-        ? info.mic_note
-        : "当前仅绑定本机地址（127.0.0.1），手机无法直接连入；请直接双击运行 EchoClass.exe 或使用 --lan 参数启动。";
-      noteEl.textContent = warn || "";
-      noteEl.className = `settings-status ${info.lan_enabled ? "info" : "err"}`;
-    }
-  } catch (err) {
-    if (qrBox) qrBox.innerHTML = `<div class="empty-state">读取局域网信息失败：${escapeHtml(err.message)}</div>`;
-  }
-}
-
-function closePhoneModal() {
-  if ($("phoneModal")) $("phoneModal").classList.add("hidden");
 }
 
 async function boot() {

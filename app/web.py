@@ -14,11 +14,6 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-try:
-    import segno
-except ImportError:  # pragma: no cover - 仅当外部精简环境未安装 segno 时降级
-    segno = None
-
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -97,13 +92,6 @@ def _endpoint_key_hint(label: str, endpoint: Endpoint) -> str | None:
 
 def _default_vad_config() -> VadConfig:
     return VadConfig(min_chunk=1.2, max_chunk=6.0, silence_run=0.45, adaptive=True)
-
-
-def _make_qr_svg(url: str) -> str:
-    if not url or segno is None:
-        return ""
-    qr = segno.make(url, error="m")
-    return qr.svg_inline(scale=5, border=2, dark="#101828", light="#ffffff")
 
 
 class LessonManager:
@@ -776,7 +764,6 @@ def create_app(
     manager: LessonManager | None = None,
     user_config_path: str | Path | None = None,
     current_preset: str = "",
-    lan_info: dict | None = None,
 ) -> FastAPI:
     """构建带全部 REST + WebSocket + 静态页托管路由的 FastAPI 应用。"""
     if manager is None:
@@ -795,28 +782,6 @@ def create_app(
     @api.get("/healthz")
     def healthz() -> dict:
         return manager.healthz()
-
-    @api.get("/api/lan-info")
-    def get_lan_info(url: str | None = None) -> dict:
-        info = dict(lan_info or {})
-        urls = [str(item) for item in (info.get("urls") or ()) if item]
-        primary = str(info.get("primary_url") or (urls[0] if urls else ""))
-        selected = url if (url and url in urls) else primary
-        https_on = bool(info.get("https"))
-        return {
-            "lan_enabled": bool(info.get("lan_enabled")),
-            "https": https_on,
-            "port": info.get("port"),
-            "primary_url": primary,
-            "selected_url": selected,
-            "urls": urls,
-            "qr_svg": _make_qr_svg(selected),
-            "mic_note": (
-                "已启用 HTTPS：手机信任证书后即可直接用手机麦克风推流，或随时同屏观看。"
-                if https_on
-                else "局域网 HTTP 模式下手机可实时同步看字幕、总结与思维导图；录音请由电脑发起（或启用 --https 用手机当麦克风）。"
-            ),
-        }
 
     @api.get("/api/settings")
     def get_settings() -> dict:

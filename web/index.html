@@ -4,11 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#0b5fff" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-title" content="EchoClass" />
   <title>EchoClass · 听障学生课堂实时语义重构工作台</title>
-  <link rel="manifest" href="/manifest.json" />
-  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -25,7 +21,6 @@
           <button type="button" data-font="lg">特大</button>
         </div>
         <button type="button" id="themeToggle" class="btn-outline" aria-pressed="false">高对比深色</button>
-        <button type="button" id="btnPhoneSync" class="btn-outline" title="生成局域网二维码，手机扫码实时同屏">📱 手机同屏</button>
         <button type="button" id="btnOpenSettings" class="btn-outline" title="配置云端 API Key 或本机 Ollama 模型">⚙ 模型设置</button>
       </div>
     </div>
@@ -223,35 +218,6 @@
       <div class="modal-foot">
         <button type="button" id="btnTestSettings" class="btn-outline">测试连接</button>
         <button type="button" id="btnSaveSettings" class="btn-primary">保存并生效</button>
-      </div>
-    </div>
-  </div>
-
-  <div id="phoneModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="phoneModalTitle">
-    <div class="modal-card modal-card-sm">
-      <div class="modal-head">
-        <div>
-          <h2 id="phoneModalTitle">📱 手机扫码实时同屏</h2>
-          <p class="modal-sub">电脑主机负责语音识别与 AI 总结，手机连同一 Wi-Fi 或电脑热点即可随身查看。</p>
-        </div>
-        <button type="button" id="btnClosePhone" class="btn-outline" aria-label="关闭手机同屏弹窗">关闭</button>
-      </div>
-      <div class="modal-body">
-        <div id="phoneQrBox" class="qr-box">
-          <div class="empty-state">正在生成二维码…</div>
-        </div>
-        <div class="qr-url-row">
-          <input id="phoneUrlText" type="text" readonly aria-label="局域网访问地址" />
-          <button type="button" id="btnCopyPhoneUrl" class="btn-primary">复制链接</button>
-        </div>
-        <div id="phoneUrlChoices" class="local-models-row hidden"></div>
-        <div id="phoneLanNote" class="settings-status info hidden"></div>
-        <ol class="phone-tips">
-          <li>确保手机与当前电脑连接<strong>同一 Wi-Fi</strong>，或让手机连电脑/手机的<strong>个人热点</strong>；</li>
-          <li>用手机相机或浏览器扫描上方二维码，即可竖屏三页签实时看字幕、核心要点精讲与思维导图；</li>
-          <li>手机浏览器可点击菜单里的「添加到主屏幕」，后续像独立 App 一样全屏打开；</li>
-          <li>若手机打不开页面，请在 Windows 防火墙弹窗点击「允许访问」（或检查网络设为专用网络）。</li>
-        </ol>
       </div>
     </div>
   </div>

@@ -6,7 +6,6 @@ jieba>=0.42,<1
 genanki>=0.13,<1
 prometheus_client>=0.20,<1
 pypinyin>=0.51,<1
-segno>=1.6,<2          # 纯 Python 二维码生成（局域网手机扫码同屏）
 
 # 可选（桌面打包发行，需离线安装时同样先 pip download -d wheelhouse pyinstaller）：
 # pyinstaller>=6.10,<7
