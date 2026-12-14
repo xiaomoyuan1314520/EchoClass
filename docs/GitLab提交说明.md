@@ -1,7 +1,7 @@
-# 湖南科技大学校赛 GitLab 提交速查清单（DCU2026-036）
+# 湖南科技大学校赛 GitLab 提交速查清单（DCU2026-036 / tool-036）
 
 > 请登录学校自建 GitLab：`http://49.123.2.121/users/sign_in`（截止时间：**2026-12-20**）。  
-> 下方文案中的 `tool-xxx` 请替换为你被分配到的实际项目编号（如 `tool-036`）。
+> 本队第三赛道项目命名与编号对应为 **`tool-036`**（请在克隆和填写链接时核对仓库实际命名空间路径）。
 
 ---
 
@@ -18,7 +18,7 @@
 ## 1. GitLab 项目简介（直接复制粘贴到仓库 Settings -> Project description）
 
 ```text
-参赛编号：DCU2026-036 | 赛道：第三赛道 AI作品创新应用 | 学院：计算机科学与工程学院 | 队伍名称：Participation counts | 成员：肖佳旺 | 指导教师：何大成 | 作品名称：EchoClass — 面向听障学生的课堂实时语义重构与动态思维导图工作台
+参赛编号：DCU2026-036（项目标识：tool-036） | 赛道：第三赛道 AI作品创新应用 | 学院：计算机科学与工程学院 | 队伍名称：Participation counts | 成员：肖佳旺 | 指导教师：何大成 | 作品名称：EchoClass — 面向听障学生的课堂实时语义重构与动态思维导图工作台
 ```
 
 ---
@@ -37,7 +37,7 @@ git lfs track "*.zip" "*.mp4"
 git add .gitattributes
 
 # 2. 关联学校 GitLab 私有仓库地址（请从 GitLab 项目页复制你的 HTTP 克隆地址）
-git remote add gitlab http://49.123.2.121/<你的命名空间>/tool-xxx.git
+git remote add gitlab http://49.123.2.121/<你的命名空间>/tool-036.git
 
 # 3. 推送 main 分支
 git push -u gitlab main
@@ -55,22 +55,22 @@ git rev-parse HEAD
 
 在学校 GitLab 仓库页面左侧点击 **Issues -> New issue**：
 
-- **Title（标题）**（将 `tool-xxx` 改为你本队的项目名称）：
+- **Title（标题）**（请保持与组织方分配项目名完全一致）：
   ```text
-  最终提交-tool-xxx-预赛
+  最终提交-tool-036-预赛
   ```
 
 - **Description（正文）**（补齐你的项目 URL 与上一步查到的完整 Commit SHA）：
   ```markdown
   - **赛道**：第三赛道（AI 作品创新应用）
   - **阶段**：预赛
-  - **参赛编号**：DCU2026-036
+  - **参赛编号**：DCU2026-036（项目标识：tool-036）
   - **学院**：计算机科学与工程学院
   - **队伍名称**：Participation counts
   - **成员**：肖佳旺
   - **指导教师**：何大成
   - **作品名称**：EchoClass — 面向听障学生的课堂实时语义重构与动态思维导图工作台
-  - **项目链接**：http://49.123.2.121/<你的命名空间>/tool-xxx
+  - **项目链接**：http://49.123.2.121/<你的命名空间>/tool-036
   - **提交分支**：main
   - **完整提交编号（Commit SHA）**：<运行 git rev-parse HEAD 得到的 40 位哈希>
   - **运行与核验入口**：
