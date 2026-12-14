@@ -51,6 +51,8 @@ EchoClass/
 │   ├─ 报名表-tool-036-DCU2026-036.docx       校赛官方报名表（含 Markdown 原稿）
 │   ├─ GitLab提交说明.md                学校 GitLab 仓库简介、LFS 推送与最终提交 Issue 模板
 │   └─ images/                          高数/英语课堂实测运行截图
+├─ demo/                        课堂演示录屏与实拍视频（由 Git LFS 提交至比赛仓库）
+├─ release/                     Windows 离线发行包 EchoClass-win64.zip（由 Git LFS 提交至比赛仓库）
 ├─ scripts/                     ASR 服务（含远场高通与响度归一化）、桌面启动器与 PyInstaller 打包脚本
 ├─ web/                         零构建听障无障碍前端工作台（三栏布局 + 移动端自适应）
 ├─ examples/                    前端静态预览最小样例（viewer.html + 示例 JSON）
