@@ -1,6 +1,17 @@
-# EchoClass · 提示词与调用契约
+# EchoClass — 面向听障学生的课堂实时语义重构与动态思维导图工作台
 
-面向听障学生的课堂实时语义重构系统。本仓库包含**提示词层 + 调用契约 + 校验器 + ASR 采集层 + 窗口调度层 + Web 服务网关 + 无障碍前端工作台**。
+| 参赛信息项 | 内容 |
+|---|---|
+| **参赛编号** | `DCU2026-036` |
+| **参赛赛道** | 第三赛道 · AI 作品创新应用 |
+| **提交阶段** | 预赛 |
+| **所在学院** | 计算机科学与工程学院（软件工程鸿蒙） |
+| **队伍名称** | `Participation counts` |
+| **团队成员** | 肖佳旺（队长） |
+| **指导教师** | 何大成 |
+| **作品名称** | EchoClass — 面向听障学生的课堂实时语义重构与动态思维导图工作台 |
+
+面向听障与重听学生的课堂实时语义重构工作台。本仓库包含**提示词层 + 调用契约 + 校验器 + ASR 采集层 + 窗口调度层 + Web 服务网关 + 无障碍前端工作台 + 参赛文档**。
 
 ```
 EchoClass/
@@ -15,14 +26,15 @@ EchoClass/
 │   ├─ local.json               本机联调：Ollama 7B + 本地 FunASR
 │   ├─ mixed.json               混合模式：本地 FunASR + 云端 LLM
 │   ├─ dcu.json                 交付阶段：本地 vLLM + 本地 FunASR
-│   └─ presets.json             前端「模型设置」弹窗可选厂商预设（含 DeepSeek / 百炼 / 智谱 / 硅基 / Ollama）
+│   └─ presets.json             前端「模型设置」弹窗可选 LLM 与 ASR 引擎预设
 ├─ app/
-│   ├─ settings.py              配置装载（dev / local / mixed / dcu）
+│   ├─ settings.py              配置装载（dev / local / mixed / dcu + 用户热配置）
 │   ├─ client.py                唯一的模型调用层（chat_json / transcribe_chunk）
-│   ├─ audio_source.py          自适应抗噪 VAD / PCM 分块
+│   ├─ audio_source.py          自适应抗噪 VAD / 静音过滤 / PCM 分块
 │   ├─ asr.py                   segment 队列、跨窗去重与统计
 │   ├─ scheduler.py             节拍、首窗冷启动门槛、预算选段、水位线与降级横幅
 │   ├─ correction.py            纠错锚点分类、安全打补丁与无锚建议后缀
+│   ├─ mindmap.py               增量动态思维导图提炼、历史分支保留与左栏顺句润色
 │   ├─ retrieval.py             基于 jieba 的 RAG 服务端预裁剪与两级降级
 │   ├─ anki.py                  Anki `.apkg` 导出（稳定 GUID 与 tag）
 │   ├─ metrics.py               Prometheus 文本指标导出
@@ -33,12 +45,26 @@ EchoClass/
 │   ├─ service.py               三线程并发编排（含秒级快轨段回调与平滑停机）
 │   ├─ store.py                 SQLite WAL 课程持久化、整课合并与短切片合并
 │   └─ web.py                   FastAPI REST + WebSocket 实时网关
-├─ scripts/                     ASR 服务、Web 服务、评测、Schema 抽取与冒烟脚本
-├─ web/                         零构建听障无障碍前端工作台
+├─ docs/
+│   ├─ 作品说明书.md             第三赛道预赛《作品说明书》完整文档
+│   └─ GitLab提交说明.md         学校 GitLab 仓库简介、LFS 推送与最终提交 Issue 模板
+├─ scripts/                     ASR 服务（含远场高通与响度归一化）、桌面启动器与 PyInstaller 打包脚本
+├─ web/                         零构建听障无障碍前端工作台（三栏布局 + 移动端自适应）
 ├─ examples/                    前端静态预览最小样例（viewer.html + 示例 JSON）
 └─ tests/                       25 个测试套件
     └─ run_all.py               汇总测试入口
 ```
+
+## 评审快速运行与核验入口
+
+1. **方式一：Windows 离线桌面发行包（免配环境，推荐评审直接使用）**
+   - 解压分发包 `EchoClass-win64.zip`，双击目录内的 `EchoClass.exe` 启动；
+   - 安装包已内置 FunASR Paraformer-zh 与 CT-Transformer ONNX 离线权重，语音识别在本地 CPU 运行；
+   - 首次启动会自动弹出「⚙ 模型设置」，填入 DeepSeek / 阿里云百炼 / 智谱 / 硅基流动等任意 OpenAI 兼容 API Key，或点击「🔍 检测本机 Ollama」即可启用实时语义总结与动态思维导图；若暂不配 Key，软件将优雅降级展示缺失提示并正常提供本地实时语音字幕。
+2. **方式二：源码运行与自动化测试核验**
+   - 环境要求：Python 3.10+（开发验证环境为 Python 3.14.7），依赖见 `requirements.txt` 与 `requirements-asr.txt`；
+   - 运行全部 25 组自动化契约与单元测试：`python tests/run_all.py`；
+   - 一键启动桌面工作台：`python scripts/desktop_app.py`（默认仅监听 `127.0.0.1`）。
 
 ## 迁移约定（交付阶段只改配置）
 
@@ -81,9 +107,9 @@ python scripts/build_windows.py --bundle-models --zip       # 附带本机缓存
 
 ### 工作台使用速览
 
-1. **模型与 API 设置（开箱即用）**：点击右上角「⚙ 模型设置」或状态胶囊即可选择 DeepSeek、阿里云百炼、智谱、硅基流动或自定义 OpenAI 兼容接口并填写 API Key，也可点击「🔍 检测本机 Ollama」免 Key 运行；保存后持久化到 `user_settings.json`（打包版位于 `%LOCALAPPDATA%\EchoClass\user_settings.json`）并实时热生效。
-2. **建课与按课名生成术语**：在工作台输入课程名称（可点击「✨ 按课名生成术语」一键匹配专业术语表，或留空），点击「创建课堂并进入」，系统会自动把热词透传至 FunASR 与纠错旁路。
-3. **三栏实时工作台**：支持浏览器麦克风 `AudioWorklet` 实时收音与「系统内录（网课）」无损采音。左栏秒级推送实时字幕（慢轨纠错自动替换），中栏为核心要点精讲（点击时间标签跳回对应字幕），右栏为实时生长的思维导图；支持高对比主题与三档字号调节，窗口拉窄时自动切换为底部三页签布局。
+1. **模型与 API 设置（开箱即用）**：点击右上角「⚙ 模型设置」或状态胶囊即可选择 DeepSeek、阿里云百炼、智谱、硅基流动或自定义 OpenAI 兼容接口并填写 API Key，也可点击「🔍 检测本机 Ollama」免 Key 运行；同时支持在设置页「5. 语音识别引擎（ASR）」切换**本机离线 FunASR**（含远场零相位高通滤波与响度归一化预处理）或**云端高精度 ASR**（如硅基流动 SenseVoiceSmall），保存后持久化到 `user_settings.json`（打包版位于 `%LOCALAPPDATA%\EchoClass\user_settings.json`）并实时热生效。
+2. **建课与按课名生成术语**：在工作台输入课程名称（默认留空，可点击「✨ 按课名生成术语」一键匹配专业术语表），点击「创建课堂并进入」，系统会自动把热词透传至 FunASR 与纠错旁路。
+3. **三栏实时工作台**：支持浏览器麦克风 `AudioWorklet`（跨回调箱式滤波抗混叠重采样）实时收音与「系统内录（网课）」无损采音。左栏秒级推送实时字幕（纠错展示自动顺句润色，同时保留原话可切换对比），中栏为核心要点精讲（点击时间标签跳回对应字幕），右栏为每 20 秒增量生长的思维导图（自动保留早期分支，支持缩放/重播/SVG 导出）；支持高对比主题与三档字号调节，窗口拉窄时自动切换为底部三页签布局。
 4. **历史记录管理**：支持在课程列表删除历史课程（级联清理音频分段/笔记/问答/卡片）。
 
 ## 真模型冒烟
@@ -127,7 +153,7 @@ ECHOCLASS_PROFILE=dev python scripts/smoke_live.py --live
    `ok=False` 时用 `PipelineResult.message` 做降级横幅。~~
    已完成：`app/scheduler.py` 的 `tick(now_ts, force=False)` 按节拍返回窗口；按 `Segment.seq` 升序取前缀，任一时间/字数预算先到即停，窗口边界仍取选中段 min start / max end。`watermark` 成功才推进；连续失败达到 3 次且字符积压超 3 倍预算才丢最新窗口之前的前缀，`dropped_segments` 暴露丢弃内容；正常积压逐窗排空，空 tick 不占节拍。`PipelineResult.reason` 映射 `Banner.level`，`report.errors` 写入 200 条有界日志。`compose_rag_input` 与 `compose_window_input` 已统一省略空/未知说话人前缀。
 3. ~~**前端渲染**：按 schema 渲染五类卡片；`coverage` 与 `prequestion.basis` 可直接驱动 UI 状态。~~
-   已完成：零构建原生无障碍工作台位于 `web/`（`index.html` / `styles.css` / `app.js` / `audio-processor.js`），由 `app/web.py` + `scripts/run_server.py` 托管；支持浏览器麦克风 `AudioWorklet`（16kHz PCM + 实时音量电平条）或 WAV 试跑、抗噪自适应 VAD、高对比主题与字号调节、实时纠错/原文双栏字幕、evidence 点击回跳、课后 RAG 追问与挖空卡片 `.apkg` 导出，跨窗持久化由标准库 `sqlite3` (`app/store.py`) 支撑。
+   已完成：零构建原生无障碍工作台位于 `web/`（`index.html` / `styles.css` / `app.js` / `audio-processor.js`），由 `app/web.py` + `scripts/run_server.py` 托管；支持浏览器麦克风 `AudioWorklet`（16kHz PCM + 实时音量电平条）与「系统内录（网课）」双路采音、抗噪自适应 VAD、高对比主题与三档字号调节、实时纠错润色/原始转写双视角字幕、evidence 点击回跳、每 20 秒增量动态生长思维导图、课后 RAG 追问与挖空卡片 `.apkg` 导出，跨窗持久化由标准库 `sqlite3` (`app/store.py`) 支撑。
 4. ~~**RAG 检索**：`slices` 超过 60 条或 6000 字时按提示词【检索裁剪规则】在服务端预裁剪，
    把裁剪结果作为 `slices` 传入 `pipeline.answer_question`（提示词内的裁剪规则是兜底，不是主路径）。~~
    已完成：`app/retrieval.py` 的 `select_slices(question, notes, slices)` 是纯函数，按 jieba 分词做字面重叠，严格对齐提示词 1~5 步；`RetrievalResult` 暴露 `selected` 与 `debug(matched_notes / matched_slice_ids / total_slices / total_chars / kept_chars / bypass)`，服务端预裁剪永不交空集：零命中走 L1 单字动作词宽松召回与 L2 最近/字符共现降级；`not_found` 仅用于观测与 debug，prompts/02 规则 5 的 not_covered 由模型依据切片内容自行判断。`jieba` 在模块导入时预热一次，首个请求不再承担建词典开销。`pipeline.answer_question(..., pretrim=True)` 默认先裁剪再拼 `compose_rag_input`，裁剪逻辑不写在 pipeline 内。引入 `jieba>=0.42,<1` 是因为它是社区成熟中文分词方案，避免自造 tokenizer；DCU 需预下载 wheel。
