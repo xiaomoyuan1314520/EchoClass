@@ -16,6 +16,7 @@ from app.mindmap import (  # noqa: E402
     _sanitize_mindmap,
     compose_mindmap_input,
     generate_mindmap,
+    polish_segments,
 )
 from app.prompts import FORBIDDEN_LITERALS  # noqa: E402
 
@@ -200,6 +201,36 @@ def test_previous_mindmap_preserves_dropped_branches_without_duplicating_renamed
     assert labels[0] == "三角函数积分技巧"
     assert labels[1] == "分部积分法计算幂函数"
     assert labels[2] == "换元积分法处理指数结构"
+
+
+def test_polish_segments_filters_unknown_seq_bloated_text_and_degrades() -> None:
+    segs = [
+        {"seq": 1, "raw_text": "针对两个三亿的乘积"},
+        {"seq": 2, "raw_text": "我们看分布积分法"},
+    ]
+
+    class _PolishLLM:
+        def chat_json(self, system_prompt: str, user_content: str, opts=None) -> dict:
+            assert "定积分" in user_content
+            assert "#1: 针对两个三亿的乘积" in user_content
+            return {
+                "items": [
+                    {"seq": 1, "text": "针对两个三角函数的乘积"},
+                    {"seq": 2, "text": "我们看分部积分法" + "幻觉扩写" * 20},
+                    {"seq": 999, "text": "未知序号应被过滤"},
+                ]
+            }
+
+    res_ok = polish_segments(_PolishLLM(), "定积分", segs, glossary=["三角函数", "分部积分法"])
+    assert res_ok["ok"] is True
+    assert res_ok["updates"] == {1: "针对两个三角函数的乘积"}
+
+    class _DegLLM:
+        def chat_json(self, system_prompt: str, user_content: str, opts=None) -> dict:
+            raise DegradedMode("未配置 Key")
+
+    res_deg = polish_segments(_DegLLM(), "定积分", segs)
+    assert res_deg["ok"] is False and res_deg["reason"] == "degraded" and res_deg["updates"] == {}
 
 
 def main() -> int:

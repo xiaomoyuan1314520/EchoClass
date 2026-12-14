@@ -460,6 +460,39 @@ def test_suggest_glossary_returns_deduped_terms_and_degrades_without_key() -> No
         assert "缺少测试 API Key" in res_deg["message"]
 
 
+def test_polish_endpoint_preserves_raw_text_and_survives_upsert() -> None:
+    class _PolishWebLLM:
+        def chat_json(self, system_prompt: str, user_content: str, opts=None) -> dict:
+            return {"items": [{"seq": 1, "text": "我们来看三角函数 sin x 的积分"}]}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = LessonStore(Path(tmp) / "polish.db")
+        manager = LessonManager(_make_settings(), store, llm_client=_PolishWebLLM(), asr_client=_PolishWebLLM())
+        routes = _route_map(create_app(_make_settings(), manager=manager))
+        lesson = store.create_lesson("定积分", glossary=["三角函数", "sin(x)"])
+        lid = lesson["lesson_id"]
+        events: list[dict] = []
+        unsub = manager.subscribe(lid, events.append)
+        try:
+            seg1 = Segment(seq=1, chunk_id="c1", start_ts=0.0, end_ts=4.0, speaker="", text="我们来看三小函数散音x的积分", fingerprint="p1")
+            store.upsert_segments(lid, [seg1])
+
+            res = routes[("POST", "/api/lessons/{lesson_id}/polish")](lid, after_seq=0)
+            assert res["ok"] is True and res["last_seq"] == 1
+            assert len(res["updated"]) == 1
+            assert res["updated"][0]["text"] == "我们来看三角函数 sin x 的积分"
+            assert res["updated"][0]["raw_text"] == "我们来看三小函数散音x的积分"
+            assert any(ev.get("type") == "segments_polished" for ev in events)
+
+            # 后续若服务同步以 text == raw_text 回写 upsert_segments，不得覆盖已润色文本
+            store.upsert_segments(lid, [seg1])
+            saved_rows = store.get_segments(lid)
+            assert saved_rows[0]["text"] == "我们来看三角函数 sin x 的积分"
+            assert saved_rows[0]["raw_text"] == "我们来看三小函数散音x的积分"
+        finally:
+            unsub()
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

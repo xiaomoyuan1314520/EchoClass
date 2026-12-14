@@ -84,6 +84,37 @@ def _decode_wav(raw: bytes, target_rate: int = 16000) -> np.ndarray:
     return audio
 
 
+def _enhance_far_field_audio(audio: np.ndarray, sample_rate: int = 16000) -> tuple[np.ndarray, float]:
+    """教室远场预处理：零相位高通去低频底噪（空调/50Hz 嗡声）+ 自动响度归一化与软限幅。"""
+    if audio.size == 0:
+        return audio, 0.0
+    arr = audio.astype(np.float64, copy=False)
+    win = max(1, int(sample_rate / 200))
+    if win > 1 and arr.size > 1:
+        pad_left = win // 2
+        pad_right = win - 1 - pad_left
+        padded = np.pad(arr, (pad_left, pad_right), mode="edge")
+        cs = np.empty(padded.size + 1, dtype=np.float64)
+        cs[0] = 0.0
+        np.cumsum(padded, dtype=np.float64, out=cs[1:])
+        low_freq = (cs[win:] - cs[:-win]) / float(win)
+        hp = arr - low_freq
+    else:
+        hp = arr - float(np.mean(arr))
+
+    hp_rms = float(np.sqrt(np.mean(hp * hp)))
+    if hp_rms < 0.0025:
+        return np.zeros(0, dtype=np.float32), hp_rms
+
+    target_rms = 0.08
+    gain = max(0.5, min(14.0, target_rms / hp_rms))
+    scaled = hp * gain
+    peak = float(np.max(np.abs(scaled)))
+    if peak > 0.92:
+        scaled = np.tanh(scaled / 0.92) * 0.92
+    return scaled.astype(np.float32), hp_rms
+
+
 def load_hotwords_file(path: str | Path | None) -> list[str]:
     """读取 GLOSSARY 热词文件：忽略空行与 # 注释，保留原词顺序并去重。"""
     if not path:
@@ -176,6 +207,7 @@ class WhisperBackend:
     def transcribe(self, audio: np.ndarray, language: str = "zh", beam_size: int = 1,
                    hotwords: str | None = None) -> str:
         del beam_size, hotwords
+        audio, _ = _enhance_far_field_audio(audio)
         if audio.size == 0:
             return ""
         # beam_size 默认 1：课堂实时场景优先吞吐，1 与 5 的中文差异实测很小
@@ -335,10 +367,8 @@ class FunASRBackend:
     def transcribe(self, audio: np.ndarray, language: str = "zh", beam_size: int = 1,
                    hotwords: str | None = None) -> str:
         del language, beam_size  # Paraformer 非自回归解码无需 beam_size
+        audio, _ = _enhance_far_field_audio(audio)
         if audio.size == 0:
-            return ""
-        rms = float(np.sqrt(np.mean(np.square(audio, dtype=np.float64))))
-        if rms < 0.003:
             return ""
         merged_hotwords = _merge_hotwords(self._hotwords_list, hotwords)
         asr_hotwords = _filter_funasr_hotwords(merged_hotwords)

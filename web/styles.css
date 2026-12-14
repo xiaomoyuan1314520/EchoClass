@@ -895,6 +895,12 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   flex: 1;
 }
 
+.settings-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 0;
+}
+
 .settings-status {
   padding: 9px 12px;
   border-radius: 8px;

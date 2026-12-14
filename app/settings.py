@@ -125,6 +125,16 @@ def load_presets() -> list[dict]:
     return list(presets) if isinstance(presets, list) else []
 
 
+def load_asr_presets() -> list[dict]:
+    """加载外置语音识别（ASR）引擎预设。"""
+    path = CONFIG_DIR / "presets.json"
+    if not path.exists():
+        return []
+    raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    presets = raw.get("asr_presets")
+    return list(presets) if isinstance(presets, list) else []
+
+
 def mask_api_key(key: str) -> str:
     """对界面展示的凭据做不可逆脱敏。"""
     clean = str(key or "").strip()
@@ -168,24 +178,44 @@ def save_user_overrides(path: str | Path, data: dict) -> Path:
 
 
 def apply_user_overrides(settings: Settings, overrides: dict | None) -> Settings:
-    """将 user_settings.json 内的 llm 端点覆盖应用到 Settings。"""
+    """将 user_settings.json 内的 llm / asr 端点覆盖应用到 Settings。"""
     if not isinstance(overrides, dict):
         return settings
+
+    next_llm = settings.llm
     llm_raw = overrides.get("llm")
-    if not isinstance(llm_raw, dict):
-        return settings
-    base_url = str(llm_raw.get("base_url") or "").strip().rstrip("/")
-    model_name = str(llm_raw.get("model_name") or "").strip()
-    if not base_url or not model_name:
-        return settings
-    api_key = str(llm_raw.get("api_key") or "").strip()
+    if isinstance(llm_raw, dict):
+        base_url = str(llm_raw.get("base_url") or "").strip().rstrip("/")
+        model_name = str(llm_raw.get("model_name") or "").strip()
+        if base_url and model_name:
+            next_llm = Endpoint(
+                base_url=base_url,
+                model_name=model_name,
+                api_key=str(llm_raw.get("api_key") or "").strip(),
+                api_key_env=None,
+            )
+
+    next_asr = settings.asr
+    asr_preset_id = str(overrides.get("asr_preset") or "").strip()
+    local_asr_ids = {
+        str(p.get("id") or "").strip()
+        for p in load_asr_presets()
+        if p.get("local") is True and str(p.get("id") or "").strip()
+    }
+    asr_raw = overrides.get("asr")
+    if asr_preset_id not in local_asr_ids and isinstance(asr_raw, dict):
+        asr_url = str(asr_raw.get("base_url") or "").strip().rstrip("/")
+        asr_model = str(asr_raw.get("model_name") or "").strip()
+        if asr_url and asr_model:
+            next_asr = Endpoint(
+                base_url=asr_url,
+                model_name=asr_model,
+                api_key=str(asr_raw.get("api_key") or "").strip(),
+                api_key_env=None,
+            )
+
     return Settings(
         profile=settings.profile,
-        asr=settings.asr,
-        llm=Endpoint(
-            base_url=base_url,
-            model_name=model_name,
-            api_key=api_key,
-            api_key_env=None,
-        ),
+        asr=next_asr,
+        llm=next_llm,
     )

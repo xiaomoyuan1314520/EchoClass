@@ -43,7 +43,7 @@
       "model_name": "qwen2.5:7b-instruct",
       "requires_key": false,
       "local": true,
-      "hint": "无需 API Key，需本机已启动 Ollama 并拉取模型"
+      "hint": "离线备选：无需 API Key，首次冷加载需 20~40 秒且 7B 逻辑弱于云端；日常演示优先推荐 DeepSeek"
     },
     {
       "id": "custom",
@@ -53,6 +53,35 @@
       "requires_key": true,
       "local": false,
       "hint": "任意支持 OpenAI /v1/chat/completions 的厂商、中转或校内 vLLM 均可填写"
+    }
+  ],
+  "asr_presets": [
+    {
+      "id": "local_funasr",
+      "name": "本机内置 FunASR（免费离线·默认）",
+      "base_url": "",
+      "model_name": "paraformer-zh",
+      "requires_key": false,
+      "local": true,
+      "hint": "免费本机 CPU 离线运行（已内置远场响度增强与防静音乱码），无需 API Key"
+    },
+    {
+      "id": "siliconflow_sensevoice",
+      "name": "硅基流动 SenseVoiceSmall（云端远场推荐）",
+      "base_url": "https://api.siliconflow.cn/v1",
+      "model_name": "FunAudioLLM/SenseVoiceSmall",
+      "requires_key": true,
+      "local": false,
+      "hint": "阿里通义开源多语种语音大模型，20 米教室远场与 sin/cos/f(x) 中英数学公式识别看齐千问"
+    },
+    {
+      "id": "custom_asr",
+      "name": "自定义 OpenAI 兼容语音接口",
+      "base_url": "",
+      "model_name": "",
+      "requires_key": true,
+      "local": false,
+      "hint": "支持任意兼容 /v1/audio/transcriptions 协议的云端或校内语音识别服务"
     }
   ]
 }

@@ -65,6 +65,9 @@ const state = {
   settingsView: null,
   settingsPrompted: false,
   selectedPresetId: "",
+  selectedAsrPresetId: "",
+  polishBusy: false,
+  lastPolishedSeq: 0,
   mobileTab: "subtitle",
 };
 
@@ -1073,6 +1076,44 @@ function applyPresetToForm(presetId) {
   renderPresetButtons();
 }
 
+function renderAsrPresetButtons() {
+  const list = $("asrPresetList");
+  if (!list || !state.settingsView) return;
+  const presets = state.settingsView.asr_presets || [];
+  list.innerHTML = presets.map((p) => {
+    const active = p.id === state.selectedAsrPresetId ? "active" : "";
+    return `<button type="button" class="preset-btn ${active}" data-asr-preset-id="${escapeHtml(p.id)}">${escapeHtml(p.name)}</button>`;
+  }).join("");
+  const current = presets.find((p) => p.id === state.selectedAsrPresetId);
+  if ($("asrPresetHint")) {
+    $("asrPresetHint").textContent = current && current.hint ? current.hint : "可保留本机免费离线 FunASR，或填写支持语音转写的云端服务。";
+  }
+  if ($("asrCloudFields")) {
+    const isLocal = Boolean(current && current.local === true);
+    $("asrCloudFields").classList.toggle("hidden", isLocal);
+  }
+}
+
+function applyAsrPresetToForm(presetId) {
+  if (!state.settingsView) return;
+  const presets = state.settingsView.asr_presets || [];
+  const preset = presets.find((p) => p.id === presetId);
+  if (!preset) return;
+  state.selectedAsrPresetId = preset.id;
+  if (preset.local === true) {
+    if ($("setAsrKeyStatus")) $("setAsrKeyStatus").textContent = "已选本机内置 FunASR（无需 API Key）。";
+  } else {
+    if (preset.base_url && $("setAsrBaseUrl")) $("setAsrBaseUrl").value = preset.base_url;
+    if (preset.model_name && $("setAsrModelName")) $("setAsrModelName").value = preset.model_name;
+    if ($("setAsrApiKey")) $("setAsrApiKey").value = "";
+    if ($("setAsrKeyStatus")) {
+      $("setAsrKeyStatus").textContent = "请输入语音服务商 API Key（同一服务商可复填同一密钥）；已保存过云端密钥时留空保持不变。";
+    }
+  }
+  setSettingsStatus("", "");
+  renderAsrPresetButtons();
+}
+
 function renderSettingsModal(view, { onboarding = false } = {}) {
   state.settingsView = view;
   const presets = view.presets || [];
@@ -1095,6 +1136,42 @@ function renderSettingsModal(view, { onboarding = false } = {}) {
   } else {
     $("setKeyStatus").textContent = "当前尚未保存 API Key；支持任意 OpenAI 兼容密钥。";
   }
+
+  const asrPresets = view.asr_presets || [];
+  const asr = view.asr || {};
+  let asrPresetId = view.current_asr_preset || "";
+  if (!asrPresetId && asrPresets.length) {
+    if (asr.is_local) {
+      const lp = asrPresets.find((p) => p.local === true);
+      asrPresetId = lp ? lp.id : asrPresets[0].id;
+    } else {
+      const cp = asrPresets.find((p) => p.base_url && p.base_url === asr.base_url) || asrPresets[asrPresets.length - 1];
+      asrPresetId = cp ? cp.id : "";
+    }
+  }
+  state.selectedAsrPresetId = asrPresetId;
+  const activeAsrPreset = asrPresets.find((p) => p.id === asrPresetId);
+  if ($("setAsrBaseUrl")) {
+    $("setAsrBaseUrl").value = (!asr.is_local && asr.base_url) ? asr.base_url : ((activeAsrPreset && activeAsrPreset.base_url) || "");
+  }
+  if ($("setAsrModelName")) {
+    $("setAsrModelName").value = (!asr.is_local && asr.model_name) ? asr.model_name : ((activeAsrPreset && activeAsrPreset.model_name) || "");
+  }
+  if ($("setAsrApiKey")) {
+    $("setAsrApiKey").value = "";
+    $("setAsrApiKey").type = "password";
+  }
+  if ($("btnToggleAsrKeyVis")) $("btnToggleAsrKeyVis").textContent = "显示";
+  if ($("setAsrKeyStatus")) {
+    if (asr.is_local) {
+      $("setAsrKeyStatus").textContent = "当前使用本机内置 FunASR 离线识别（已开启远场去噪增强）。";
+    } else if (asr.has_key) {
+      $("setAsrKeyStatus").textContent = `当前已保存云端语音密钥：${asr.api_key_masked}（留空保持不变）`;
+    } else {
+      $("setAsrKeyStatus").textContent = "当前未配置云端语音 API Key。";
+    }
+  }
+
   if ($("settingsOnboardingHint")) {
     $("settingsOnboardingHint").classList.toggle("hidden", !(onboarding || !llm.has_key));
   }
@@ -1104,6 +1181,7 @@ function renderSettingsModal(view, { onboarding = false } = {}) {
   }
   setSettingsStatus("", "");
   renderPresetButtons();
+  renderAsrPresetButtons();
 }
 
 async function openSettingsModal({ onboarding = false } = {}) {
@@ -1132,12 +1210,27 @@ function collectSettingsPayload() {
   const previousUrl = (state.settingsView && state.settingsView.llm && state.settingsView.llm.base_url) || "";
   const urlChanged = Boolean(previousUrl && baseUrl && previousUrl !== baseUrl);
   const keepExisting = !rawKey && !urlChanged && (!currentPreset || currentPreset.requires_key !== false);
+
+  const asrPresets = (state.settingsView && state.settingsView.asr_presets) || [];
+  const activeAsr = asrPresets.find((p) => p.id === state.selectedAsrPresetId);
+  const asrIsLocal = Boolean(activeAsr && activeAsr.local === true);
+  const asrRawKey = $("setAsrApiKey") ? $("setAsrApiKey").value.trim() : "";
+  const asrBaseUrl = $("setAsrBaseUrl") ? $("setAsrBaseUrl").value.trim() : "";
+  const asrModelName = $("setAsrModelName") ? $("setAsrModelName").value.trim() : "";
+  const prevAsr = (state.settingsView && state.settingsView.asr) || {};
+  const asrUrlChanged = Boolean(prevAsr.base_url && asrBaseUrl && prevAsr.base_url !== asrBaseUrl);
+
   return {
     preset: state.selectedPresetId || "",
     base_url: baseUrl,
     model_name: modelName,
     api_key: rawKey || null,
     keep_existing_key: keepExisting,
+    asr_preset: state.selectedAsrPresetId || "",
+    asr_base_url: asrIsLocal ? "" : asrBaseUrl,
+    asr_model_name: asrIsLocal ? "" : asrModelName,
+    asr_api_key: asrIsLocal ? null : (asrRawKey || null),
+    asr_keep_existing_key: !asrIsLocal && !asrRawKey && !asrUrlChanged,
   };
 }
 
@@ -1238,7 +1331,8 @@ async function refreshHealth() {
       badge.textContent = `引擎预热中 (${h.llm_model || h.profile})`;
     } else {
       badge.className = "pill pill-ok";
-      badge.textContent = `服务就绪 · ${h.llm_model || h.profile}`;
+      const asrTag = h.asr_model ? ` · ${h.asr_model}` : "";
+      badge.textContent = `服务就绪 · ${h.llm_model || h.profile}${asrTag}`;
     }
   } catch {
     const badge = $("healthBadge");
@@ -1267,6 +1361,8 @@ async function refreshLessons(selectId = null) {
     state.mindmapDirty = false;
     state.mindmapUserZoomed = false;
     state.mindmapCountdown = 20;
+    state.polishBusy = false;
+    state.lastPolishedSeq = 0;
     if (state.streamWs) { state.streamWs.close(); state.streamWs = null; }
     renderBanners();
     renderSubtitles();
@@ -1288,13 +1384,45 @@ async function refreshLessons(selectId = null) {
 }
 
 function mergeViewSegments(views, dbSegments = []) {
-  for (const s of dbSegments) {
-    state.segmentsBySeq.set(s.seq, s);
-  }
-  for (const view of views) {
-    for (const seg of view.display_segments || []) {
-      state.segmentsBySeq.set(seg.seq, seg);
+  const putSeg = (seg) => {
+    const prev = state.segmentsBySeq.get(seg.seq);
+    if (prev && prev.text && prev.raw_text && prev.text !== prev.raw_text && seg.text === seg.raw_text) {
+      state.segmentsBySeq.set(seg.seq, { ...seg, text: prev.text });
+      return;
     }
+    state.segmentsBySeq.set(seg.seq, seg);
+  };
+  for (const s of dbSegments) putSeg(s);
+  for (const view of views) {
+    for (const seg of view.display_segments || []) putSeg(seg);
+  }
+}
+
+async function requestSegmentPolish() {
+  const lid = state.currentLessonId;
+  if (!lid || state.polishBusy) return;
+  if (state.currentLesson && state.currentLesson.enable_correction === false) return;
+  const hasPending = Array.from(state.segmentsBySeq.values()).some(
+    (s) => s.seq > state.lastPolishedSeq && (!s.text || s.text === s.raw_text)
+  );
+  if (!hasPending) return;
+  state.polishBusy = true;
+  try {
+    const res = await apiJson(`/api/lessons/${lid}/polish?after_seq=${state.lastPolishedSeq}`, { method: "POST" });
+    if (state.currentLessonId !== lid) return;
+    if (res && res.ok) {
+      if (typeof res.last_seq === "number" && res.last_seq > state.lastPolishedSeq) {
+        state.lastPolishedSeq = res.last_seq;
+      }
+      if (Array.isArray(res.updated) && res.updated.length) {
+        for (const seg of res.updated) state.segmentsBySeq.set(seg.seq, seg);
+        renderSubtitles();
+      }
+    }
+  } catch {
+    // 语义顺句失败静默保留原文，不影响主流程
+  } finally {
+    state.polishBusy = false;
   }
 }
 
@@ -1315,6 +1443,8 @@ async function loadLessonDetail(lessonId) {
   state.mindmapDirty = false;
   state.mindmapUserZoomed = false;
   state.mindmapCountdown = 20;
+  state.polishBusy = false;
+  state.lastPolishedSeq = 0;
   mergeViewSegments(state.windowViews, detail.segments || []);
 
   renderBanners();
@@ -1332,6 +1462,7 @@ async function loadLessonDetail(lessonId) {
   if (state.segmentsBySeq.size >= 2 && cachedSegCount < state.segmentsBySeq.size) {
     requestAiMindmap({ silent: true });
   }
+  requestSegmentPolish();
 }
 
 function updateControlButtons() {
@@ -1394,6 +1525,10 @@ function connectStreamWs(lessonId) {
         state.mindmapDirty = false;
         requestAiMindmap({ silent: true });
       }
+      requestSegmentPolish();
+    } else if (msg.type === "segments_polished" && Array.isArray(msg.segments)) {
+      for (const seg of msg.segments) state.segmentsBySeq.set(seg.seq, seg);
+      renderSubtitles();
     } else if (msg.type === "mindmap" && msg.mindmap) {
       state.mindmapCache = msg.mindmap;
       state.mindmapDirty = false;
@@ -1435,7 +1570,7 @@ async function startAudioStreamCapture(stream, mode, lessonId) {
   if (ctx.state === "suspended") {
     await ctx.resume();
   }
-  await ctx.audioWorklet.addModule("/audio-processor.js?v=51");
+  await ctx.audioWorklet.addModule("/audio-processor.js?v=52");
   const audioOnly = new MediaStream(stream.getAudioTracks());
   const source = ctx.createMediaStreamSource(audioOnly);
   const worklet = new AudioWorkletNode(ctx, "echoclass-pcm-processor");
@@ -1848,6 +1983,20 @@ function bindEvents() {
     $("presetList").addEventListener("click", (ev) => {
       const btn = ev.target.closest("button[data-preset-id]");
       if (btn) applyPresetToForm(btn.dataset.presetId);
+    });
+  }
+  if ($("asrPresetList")) {
+    $("asrPresetList").addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-asr-preset-id]");
+      if (btn) applyAsrPresetToForm(btn.dataset.asrPresetId);
+    });
+  }
+  if ($("btnToggleAsrKeyVis")) {
+    $("btnToggleAsrKeyVis").addEventListener("click", () => {
+      const input = $("setAsrApiKey");
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      $("btnToggleAsrKeyVis").textContent = show ? "隐藏" : "显示";
     });
   }
   if ($("localModelsRow")) {

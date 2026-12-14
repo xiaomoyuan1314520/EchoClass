@@ -410,7 +410,10 @@ class LessonStore:
                 INSERT INTO segments(lesson_id, seq, chunk_id, start_ts, end_ts, speaker, text, raw_text, fingerprint)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(lesson_id, seq) DO UPDATE SET
-                    text = excluded.text,
+                    text = CASE
+                        WHEN excluded.text != excluded.raw_text OR segments.text = segments.raw_text THEN excluded.text
+                        ELSE segments.text
+                    END,
                     raw_text = excluded.raw_text,
                     fingerprint = excluded.fingerprint
                 """,
@@ -429,6 +432,36 @@ class LessonStore:
                     for item in normalized
                 ],
             )
+
+    def update_segment_texts(self, lesson_id: str, updates: dict[int, str]) -> list[dict]:
+        """仅更新展示/溯源文本 text，严格保留 raw_text 原始识别文本不变。"""
+        clean_updates: list[tuple[str, str, int]] = []
+        target_seqs: list[int] = []
+        for raw_seq, new_text in updates.items():
+            text = str(new_text or "").strip()
+            if not text:
+                continue
+            seq = int(raw_seq)
+            clean_updates.append((text, lesson_id, seq))
+            target_seqs.append(seq)
+        if not clean_updates:
+            return []
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.executemany(
+                "UPDATE segments SET text = ? WHERE lesson_id = ? AND seq = ?",
+                clean_updates,
+            )
+            placeholders = ",".join("?" for _ in target_seqs)
+            rows = conn.execute(
+                f"""
+                SELECT seq, chunk_id, start_ts, end_ts, speaker, text, raw_text, fingerprint
+                FROM segments
+                WHERE lesson_id = ? AND seq IN ({placeholders})
+                ORDER BY seq ASC
+                """,
+                (lesson_id, *target_seqs),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def get_segments(self, lesson_id: str) -> list[dict]:
         with self._lock, closing(self._connect()) as conn:

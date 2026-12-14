@@ -118,7 +118,7 @@ def _detect_initial_settings(
     profile: str | None,
     asr_port: int,
     user_config_path: Path,
-) -> tuple[Settings, str]:
+) -> tuple[Settings, str, Endpoint, str]:
     base = load_settings(profile or "mixed")
     local_asr = Endpoint(
         base_url=f"http://127.0.0.1:{asr_port}/v1",
@@ -130,7 +130,12 @@ def _detect_initial_settings(
 
     overrides = load_user_overrides(user_config_path)
     if overrides is not None:
-        return apply_user_overrides(settings, overrides), str(overrides.get("preset") or "")
+        return (
+            apply_user_overrides(settings, overrides),
+            str(overrides.get("preset") or ""),
+            local_asr,
+            str(overrides.get("asr_preset") or ""),
+        )
 
     presets = load_presets()
     local_preset = next((p for p in presets if p.get("local") is True and p.get("base_url")), None)
@@ -158,10 +163,12 @@ def _detect_initial_settings(
                     ),
                 ),
                 str(local_preset.get("id") or ""),
+                local_asr,
+                "",
             )
 
     if settings.llm.has_key:
-        return settings, ""
+        return settings, "", local_asr, ""
 
     first_cloud = next(
         (p for p in presets if p.get("local") is not True and p.get("base_url") and p.get("model_name")),
@@ -180,8 +187,10 @@ def _detect_initial_settings(
                 ),
             ),
             str(first_cloud.get("id") or ""),
+            local_asr,
+            "",
         )
-    return settings, ""
+    return settings, "", local_asr, ""
 
 
 def _resolve_bundled_models() -> tuple[str | None, str | None]:
@@ -309,7 +318,7 @@ def main() -> int:
     if web_port == asr_port:
         web_port = _pick_free_port(web_port + 1)
 
-    settings, current_preset = _detect_initial_settings(
+    settings, current_preset, local_asr, current_asr_preset = _detect_initial_settings(
         profile=args.profile,
         asr_port=asr_port,
         user_config_path=user_config_path,
@@ -357,6 +366,8 @@ def main() -> int:
         static_dir=web_dir,
         user_config_path=user_config_path,
         current_preset=current_preset,
+        default_asr=local_asr,
+        current_asr_preset=current_asr_preset,
     )
     web_srv, web_th = _start_uvicorn_thread(
         web_app,

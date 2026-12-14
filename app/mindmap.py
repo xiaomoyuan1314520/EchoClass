@@ -467,3 +467,106 @@ def generate_mindmap(
         last_msg = "模型输出的思维导图分支为空，请重试。"
 
     return MindmapResult(ok=False, reason=last_reason, message=last_msg, segment_count=len(seg_list))
+
+
+POLISH_SYSTEM_PROMPT = """你是一位专门服务听障学生的课堂实时字幕校对助手。你的任务是根据课程题目、专业术语表与相邻上下文，修复远场语音识别中常见的同音错字、学科名词误听与口语卡顿重复，输出通顺、清晰、易读的「纠错展示」字幕。
+
+必须严格遵守以下规则：
+1. 【只输出纯 JSON 对象】禁止 Markdown 代码块或任何解释文字。格式固定为：
+{"items": [{"seq": 1, "text": "修复后的该段文字"}]}
+2. 【结合上下文大胆修错字、绝不臆造新观点】
+   - 把远场听糊的学科名词、数学口语、常见同音错字按语义改准确（例如：把明显误听的同音词、英文符号音译如“赛因x/散音/cosine”规范成 sin x / cos x / f(x) / dx 等清晰表达）；
+   - 去掉“这个这这这”“那个啊嗯”等无意义口语卡顿词，保留老师原话逻辑；
+   - 严禁编造原句完全没有提及的定理、步骤或结论；如果是完全听不出含义的极短杂音碎句，必须保持原样或略微整理，不要瞎猜整段教学内容。
+3. 【严格对齐 seq】每个返回的 item 只能使用输入 PENDING 中出现的 seq，并确保 text 非空且长度克制。"""
+
+
+def polish_segments(
+    client: OpenAIClient,
+    title: str,
+    segments: Iterable[Any],
+    *,
+    glossary: Iterable[str] | None = None,
+    context_before: Iterable[Any] = (),
+    budget_sec: float = 18.0,
+) -> dict[str, Any]:
+    """调用大模型结合上下文与术语表对一批待润色分段做语义顺句修复。"""
+    target_rows: list[tuple[int, str]] = []
+    raw_by_seq: dict[int, str] = {}
+    for seg in segments:
+        if isinstance(seg, dict):
+            seq = int(seg.get("seq", 0))
+            raw_text = _clean_text(seg.get("raw_text") or seg.get("text") or "")
+        else:
+            seq = int(getattr(seg, "seq", 0))
+            raw_text = _clean_text(getattr(seg, "raw_text", None) or getattr(seg, "text", "") or "")
+        if seq > 0 and raw_text:
+            target_rows.append((seq, raw_text))
+            raw_by_seq[seq] = raw_text
+
+    if not target_rows:
+        return {"ok": True, "reason": "empty", "updates": {}, "message": None}
+
+    lines = [f"TITLE: {str(title or '本节课堂').strip() or '本节课堂'}"]
+    terms = [str(g).strip() for g in (glossary or ()) if str(g).strip()]
+    if terms:
+        lines.append("GLOSSARY: " + " | ".join(terms))
+
+    ctx_lines: list[str] = []
+    for seg in context_before:
+        if isinstance(seg, dict):
+            c_seq = int(seg.get("seq", 0))
+            c_text = _clean_text(seg.get("text") or seg.get("raw_text") or "")
+        else:
+            c_seq = int(getattr(seg, "seq", 0))
+            c_text = _clean_text(getattr(seg, "text", None) or getattr(seg, "raw_text", "") or "")
+        if c_seq > 0 and c_text:
+            ctx_lines.append(f"#{c_seq}: {c_text}")
+    if ctx_lines:
+        lines.append("CONTEXT_BEFORE (只读参考，不要改写):")
+        lines.extend(ctx_lines)
+
+    lines.append("PENDING (逐条修复):")
+    for seq, raw_text in target_rows:
+        lines.append(f"#{seq}: {raw_text}")
+
+    deadline = time.monotonic() + max(4.0, float(budget_sec))
+    opts = ChatOptions(
+        temperature=0.1,
+        max_tokens=1600,
+        timeout_sec=min(float(budget_sec), 16.0),
+        max_retries=1,
+        deadline=deadline,
+        json_mode=True,
+    )
+    try:
+        resp = client.chat_json(POLISH_SYSTEM_PROMPT, "\n".join(lines), opts)
+    except DegradedMode as exc:
+        return {"ok": False, "reason": "degraded", "updates": {}, "message": str(exc)}
+    except (ApiError, ValueError, TypeError) as exc:
+        return {"ok": False, "reason": "api_error", "updates": {}, "message": str(exc)}
+
+    raw_items = resp.get("items") if isinstance(resp, dict) else None
+    if not isinstance(raw_items, list):
+        return {"ok": False, "reason": "invalid", "updates": {}, "message": "润色返回缺少 items"}
+
+    updates: dict[int, str] = {}
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            seq = int(item.get("seq"))
+        except (TypeError, ValueError):
+            continue
+        if seq not in raw_by_seq:
+            continue
+        orig = raw_by_seq[seq]
+        clean_text = re.sub(r"\s+", " ", str(item.get("text") or "")).strip()
+        if not clean_text or _PUNCT_ONLY_RE.match(clean_text):
+            continue
+        max_allowed = max(int(len(orig) * 2.5) + 24, 48)
+        if len(clean_text) > max_allowed:
+            continue
+        if clean_text != orig:
+            updates[seq] = clean_text
+    return {"ok": True, "reason": "ok", "updates": updates, "message": None}

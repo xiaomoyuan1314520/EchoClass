@@ -24,6 +24,7 @@ from app.settings import (  # noqa: E402
     Endpoint,
     Settings,
     apply_user_overrides,
+    load_asr_presets,
     load_presets,
     load_settings,
     load_user_overrides,
@@ -380,6 +381,73 @@ def test_local_endpoint_probe_uses_extended_timeout_and_clear_message() -> None:
             assert res_cloud["ok"] is False
             assert "请求超时" in res_cloud["message"]
             assert any("cloud.timeout.invalid" in url and to == 15.0 for url, to in observed_timeouts)
+
+
+def test_asr_preset_switching_persists_and_restores_local_endpoint() -> None:
+    asr_presets = load_asr_presets()
+    assert len(asr_presets) >= 3
+    assert asr_presets[0]["local"] is True and asr_presets[0]["requires_key"] is False
+    assert any(p.get("id") == "siliconflow_sensevoice" for p in asr_presets)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        store = LessonStore(tmp_path / "asr_switch.db")
+        user_cfg = tmp_path / "user_settings.json"
+        local_asr = Endpoint("http://127.0.0.1:18000/v1", "paraformer-zh", "EMPTY", None)
+        settings = Settings(
+            profile="mixed",
+            llm=Endpoint("https://api.deepseek.com/v1", "deepseek-chat", "sk-llm-12345678", None),
+            asr=local_asr,
+        )
+
+        with _fake_openai(lambda **_: _ProbeFakeSDK(models=["deepseek-chat"])):
+            manager = LessonManager(settings, store, user_config_path=user_cfg, default_asr=local_asr)
+            routes = _route_map(create_app(settings, manager=manager))
+            view0 = routes[("GET", "/api/settings")]()
+            assert view0["current_asr_preset"] == "local_funasr"
+            assert view0["asr"]["is_local"] is True
+
+            # 切换为云端高精度语音识别
+            saved_cloud = routes[("PUT", "/api/settings")](
+                UpdateSettingsRequest(
+                    preset="deepseek",
+                    base_url="https://api.deepseek.com/v1",
+                    model_name="deepseek-chat",
+                    api_key=None,
+                    keep_existing_key=True,
+                    asr_preset="siliconflow_sensevoice",
+                    asr_base_url="https://api.siliconflow.cn/v1",
+                    asr_model_name="FunAudioLLM/SenseVoiceSmall",
+                    asr_api_key="sk-asr-secret-9999",
+                    asr_keep_existing_key=False,
+                )
+            )
+            assert saved_cloud["ok"] is True
+            asr_view = saved_cloud["settings"]["asr"]
+            assert asr_view["is_local"] is False
+            assert asr_view["model_name"] == "FunAudioLLM/SenseVoiceSmall"
+            assert asr_view["api_key_masked"] == "sk-a...9999"
+            assert "sk-asr-secret-9999" not in json.dumps(saved_cloud, ensure_ascii=False)
+            assert manager._asr_client.endpoint.base_url == "https://api.siliconflow.cn/v1"
+
+            # 重启后加载覆盖配置应自动继承云端 ASR，切回本机内置预设时恢复原动态本地端口
+            reloaded = apply_user_overrides(settings, load_user_overrides(user_cfg))
+            assert reloaded.asr.base_url == "https://api.siliconflow.cn/v1"
+            assert reloaded.asr.model_name == "FunAudioLLM/SenseVoiceSmall"
+
+            restored = routes[("PUT", "/api/settings")](
+                UpdateSettingsRequest(
+                    preset="deepseek",
+                    base_url="https://api.deepseek.com/v1",
+                    model_name="deepseek-chat",
+                    api_key=None,
+                    keep_existing_key=True,
+                    asr_preset="local_funasr",
+                )
+            )
+            assert restored["settings"]["asr"]["is_local"] is True
+            assert manager._asr_client.endpoint.base_url == "http://127.0.0.1:18000/v1"
+            assert routes[("GET", "/healthz")]()["asr_model"] == "paraformer-zh"
 
 
 def main() -> int:

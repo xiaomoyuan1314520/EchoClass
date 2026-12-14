@@ -183,6 +183,23 @@ def test_normalize_math_symbols_glossary_gated() -> None:
     assert filtered == "函数极限 唯一性 lim"
 
 
+def test_enhance_far_field_audio_removes_lowfreq_and_boosts_quiet_speech() -> None:
+    sr = 16000
+    t = np.arange(sr, dtype=np.float32) / float(sr)
+    # 纯 50Hz 低频嗡声 + 直流偏移，经高通滤除后应低于静音门限并返回空数组
+    low_noise = (0.05 + 0.02 * np.sin(2.0 * np.pi * 50.0 * t)).astype(np.float32)
+    out_noise, hp_rms_noise = asr_server._enhance_far_field_audio(low_noise, sample_rate=sr)
+    assert out_noise.size == 0 and hp_rms_noise < 0.0025
+
+    # 20 米远场极小音量 1kHz 语音（峰值仅 0.012），应被稳定放大归一化到目标响度且不削波
+    quiet_voice = (0.012 * np.sin(2.0 * np.pi * 1000.0 * t)).astype(np.float32)
+    out_voice, hp_rms_voice = asr_server._enhance_far_field_audio(quiet_voice, sample_rate=sr)
+    assert out_voice.size == sr and hp_rms_voice > 0.005
+    out_rms = float(np.sqrt(np.mean(out_voice.astype(np.float64) ** 2)))
+    assert 0.05 <= out_rms <= 0.11
+    assert float(np.max(np.abs(out_voice))) <= 0.921
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

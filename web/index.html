@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#0b5fff" />
   <title>EchoClass · 听障学生课堂实时语义重构工作台</title>
-  <link rel="stylesheet" href="/styles.css?v=51" />
+  <link rel="stylesheet" href="/styles.css?v=52" />
 </head>
 <body>
   <header class="topbar">
@@ -213,6 +213,35 @@
           </label>
         </div>
 
+        <div class="settings-divider"></div>
+
+        <div class="settings-section">
+          <div class="settings-label-row">
+            <span class="settings-label">5. 语音识别引擎（ASR，默认本机离线，远场教室可选云端高精度）</span>
+          </div>
+          <div id="asrPresetList" class="preset-grid"></div>
+          <div id="asrPresetHint" class="meta-hint"></div>
+        </div>
+
+        <div id="asrCloudFields" class="settings-section settings-fields hidden">
+          <label for="setAsrBaseUrl">
+            <span>语音接口地址（兼容 /v1/audio/transcriptions）</span>
+            <input id="setAsrBaseUrl" type="url" placeholder="https://api.siliconflow.cn/v1" autocomplete="off" />
+          </label>
+          <label for="setAsrModelName">
+            <span>语音模型名称（ASR Model）</span>
+            <input id="setAsrModelName" type="text" placeholder="FunAudioLLM/SenseVoiceSmall" autocomplete="off" />
+          </label>
+          <label for="setAsrApiKey">
+            <span>语音 API Key（仅保存在本机配置文件）</span>
+            <div class="key-input-wrap">
+              <input id="setAsrApiKey" type="password" placeholder="粘贴语音服务商密钥（已保存时留空表示保持不变）" autocomplete="new-password" />
+              <button type="button" id="btnToggleAsrKeyVis" class="btn-outline btn-sm">显示</button>
+            </div>
+            <span id="setAsrKeyStatus" class="meta-hint"></span>
+          </label>
+        </div>
+
         <div id="settingsStatus" class="settings-status hidden" aria-live="polite"></div>
       </div>
       <div class="modal-foot">
@@ -222,6 +251,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=51"></script>
+  <script type="module" src="/app.js?v=52"></script>
 </body>
 </html>

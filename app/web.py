@@ -28,7 +28,14 @@ from .audio_source import AudioSource, VadConfig
 from .client import ApiError, ChatOptions, DegradedMode, OpenAIClient, build_clients
 from .metrics import MetricsRecorder
 from .scheduler import WINDOW_CHAR_BUDGET, WINDOW_SECONDS
-from .settings import Endpoint, Settings, load_presets, mask_api_key, save_user_overrides
+from .settings import (
+    Endpoint,
+    Settings,
+    load_asr_presets,
+    load_presets,
+    mask_api_key,
+    save_user_overrides,
+)
 from .store import LessonStore
 
 
@@ -48,6 +55,11 @@ class UpdateSettingsRequest(BaseModel):
     model_name: str = Field(min_length=1, max_length=120)
     api_key: str | None = Field(default=None, max_length=300)
     keep_existing_key: bool = True
+    asr_preset: str | None = Field(default=None, max_length=64)
+    asr_base_url: str | None = Field(default=None, max_length=300)
+    asr_model_name: str | None = Field(default=None, max_length=120)
+    asr_api_key: str | None = Field(default=None, max_length=300)
+    asr_keep_existing_key: bool = True
 
 
 class TestSettingsRequest(BaseModel):
@@ -97,13 +109,20 @@ def _endpoint_key_hint(label: str, endpoint: Endpoint) -> str | None:
 
 
 def _default_vad_config() -> VadConfig:
-    return VadConfig(min_chunk=2.4, max_chunk=8.0, silence_run=0.75, adaptive=True)
+    return VadConfig(
+        min_chunk=2.4,
+        max_chunk=8.0,
+        silence_threshold=160,
+        silence_run=0.75,
+        adaptive=True,
+        noise_margin=1.7,
+    )
 
 
 def _is_local_endpoint(endpoint: Endpoint, preset_id: str = "") -> bool:
     clean_url = endpoint.base_url.strip().rstrip("/")
     clean_preset = str(preset_id or "").strip()
-    for preset in load_presets():
+    for preset in (*load_presets(), *load_asr_presets()):
         if preset.get("local") is not True:
             continue
         p_id = str(preset.get("id") or "").strip()
@@ -119,6 +138,21 @@ def _is_local_endpoint(endpoint: Endpoint, preset_id: str = "") -> bool:
         return False
 
 
+def _infer_asr_preset_id(endpoint: Endpoint) -> str:
+    clean_url = endpoint.base_url.strip().rstrip("/")
+    presets = load_asr_presets()
+    for p in presets:
+        p_url = str(p.get("base_url") or "").strip().rstrip("/")
+        if p_url and p_url == clean_url:
+            return str(p.get("id") or "")
+    if _is_local_endpoint(endpoint):
+        local_p = next((p for p in presets if p.get("local") is True), None)
+        if local_p:
+            return str(local_p.get("id") or "")
+    custom_p = next((p for p in reversed(presets) if p.get("local") is not True), None)
+    return str(custom_p.get("id") or "") if custom_p else ""
+
+
 class LessonManager:
     """管理当前实时课程 Service、SQLite 持久化、WS 订阅者与课后任务。"""
 
@@ -132,15 +166,19 @@ class LessonManager:
         service_factory: Callable[..., Any] | None = None,
         user_config_path: str | Path | None = None,
         current_preset: str = "",
+        default_asr: Endpoint | None = None,
+        current_asr_preset: str = "",
     ) -> None:
         self._settings = settings
         self._store = store
-        default_llm, default_asr = build_clients(settings.llm, settings.asr)
+        default_llm, built_asr = build_clients(settings.llm, settings.asr)
         self._llm_client = llm_client or default_llm
-        self._asr_client = asr_client or default_asr
+        self._asr_client = asr_client or built_asr
         self._service_factory = service_factory
         self._user_config_path = Path(user_config_path) if user_config_path is not None else None
         self._current_preset = str(current_preset or "")
+        self._default_asr = default_asr or settings.asr
+        self._current_asr_preset = str(current_asr_preset or "") or _infer_asr_preset_id(settings.asr)
         self._lock = threading.RLock()
         self._active_lesson_id: str | None = None
         self._active_service: Any | None = None
@@ -148,6 +186,7 @@ class LessonManager:
         self._subscribers: dict[str, set[tuple[asyncio.AbstractEventLoop | None, Callable[[dict], None]]]] = {}
         self._card_jobs: dict[str, dict[str, Any]] = {}
         self._mindmap_inflight: set[str] = set()
+        self._polish_inflight: set[str] = set()
 
     @property
     def store(self) -> LessonStore:
@@ -415,6 +454,59 @@ class LessonManager:
             with self._lock:
                 self._mindmap_inflight.discard(lesson_id)
 
+    def polish_lesson_segments(self, lesson_id: str, *, after_seq: int = 0, limit: int = 16) -> dict:
+        """结合课程题目与术语表对增量转写字幕做语义顺句修复（只更新 text，保留 raw_text）。"""
+        lesson = self._store.get_lesson(lesson_id)
+        if lesson is None:
+            raise KeyError(lesson_id)
+        if not lesson.get("enable_correction", True):
+            return {"ok": True, "updated": [], "last_seq": after_seq}
+        self.sync_live_segments(lesson_id)
+        all_segs = self._store.get_segments(lesson_id)
+        pending = [
+            seg for seg in all_segs
+            if int(seg["seq"]) > after_seq and str(seg.get("text") or "") == str(seg.get("raw_text") or "")
+        ][: max(1, int(limit))]
+        if not pending:
+            tail_seq = max((int(seg["seq"]) for seg in all_segs), default=after_seq)
+            return {"ok": True, "updated": [], "last_seq": tail_seq}
+
+        first_seq = int(pending[0]["seq"])
+        context_before = [seg for seg in all_segs if int(seg["seq"]) < first_seq][-2:]
+        max_seq = max(int(seg["seq"]) for seg in pending)
+
+        with self._lock:
+            if lesson_id in self._polish_inflight:
+                return {"ok": True, "reason": "busy", "updated": [], "last_seq": after_seq}
+            self._polish_inflight.add(lesson_id)
+        try:
+            res = mindmap_mod.polish_segments(
+                self._llm_client,
+                lesson["title"],
+                pending,
+                glossary=lesson.get("glossary") or (),
+                context_before=context_before,
+            )
+            if not res.get("ok"):
+                return {
+                    "ok": False,
+                    "reason": res.get("reason"),
+                    "message": res.get("message"),
+                    "updated": [],
+                    "last_seq": after_seq,
+                }
+            updates = res.get("updates") or {}
+            updated_rows = self._store.update_segment_texts(lesson_id, updates) if updates else []
+            if updated_rows:
+                self._broadcast(
+                    lesson_id,
+                    {"type": "segments_polished", "lesson_id": lesson_id, "segments": updated_rows},
+                )
+            return {"ok": True, "updated": updated_rows, "last_seq": max_seq}
+        finally:
+            with self._lock:
+                self._polish_inflight.discard(lesson_id)
+
     def reconstruct_lesson(self, lesson_id: str) -> dict:
         """对整课已转写片段按窗口预算离线补做结构化笔记重构。"""
         lesson = self._store.get_lesson(lesson_id)
@@ -654,18 +746,54 @@ class LessonManager:
             api_key = ""
         return Endpoint(base_url=base_url, model_name=model_name, api_key=api_key, api_key_env=None), preset_id
 
+    def _resolve_asr_endpoint(self, req: UpdateSettingsRequest) -> tuple[Endpoint, str, bool]:
+        if req.asr_preset is None and req.asr_base_url is None:
+            return self._settings.asr, self._current_asr_preset, _is_local_endpoint(self._settings.asr, self._current_asr_preset)
+
+        asr_preset_id = str(req.asr_preset or "").strip()
+        asr_presets = load_asr_presets()
+        matched = next((p for p in asr_presets if p.get("id") == asr_preset_id), None)
+        if matched is not None and matched.get("local") is True:
+            return self._default_asr, str(matched.get("id") or ""), True
+
+        base_url = str(req.asr_base_url or (matched.get("base_url") if matched else "") or "").strip().rstrip("/")
+        if not (base_url.startswith("http://") or base_url.startswith("https://")):
+            raise ValueError("语音识别接口地址必须以 http:// 或 https:// 开头")
+        model_name = str(req.asr_model_name or (matched.get("model_name") if matched else "") or "").strip()
+        if not model_name:
+            raise ValueError("语音识别模型名称不能为空")
+
+        raw_key = str(req.asr_api_key or "").strip()
+        if raw_key:
+            api_key = raw_key
+        elif (
+            req.asr_keep_existing_key
+            and self._settings.asr.api_key
+            and self._settings.asr.api_key != "EMPTY"
+        ):
+            api_key = self._settings.asr.api_key
+        elif matched is not None and matched.get("requires_key") is False:
+            api_key = "EMPTY"
+        else:
+            api_key = ""
+        return Endpoint(base_url=base_url, model_name=model_name, api_key=api_key, api_key_env=None), asr_preset_id, False
+
     def get_settings_view(self) -> dict:
         with self._lock:
             settings = self._settings
             current_preset = self._current_preset
+            current_asr_preset = self._current_asr_preset
             cfg_path = self._user_config_path
         presets = load_presets()
+        asr_presets = load_asr_presets()
         llm = settings.llm
         asr = settings.asr
         return {
             "profile": settings.profile,
             "presets": presets,
+            "asr_presets": asr_presets,
             "current_preset": current_preset,
+            "current_asr_preset": current_asr_preset,
             "llm": {
                 "base_url": llm.base_url,
                 "model_name": llm.model_name,
@@ -677,31 +805,45 @@ class LessonManager:
                 "base_url": asr.base_url,
                 "model_name": asr.model_name,
                 "has_key": asr.has_key,
+                "api_key_masked": mask_api_key(asr.api_key),
+                "is_local": _is_local_endpoint(asr, current_asr_preset),
+                "is_local_empty": asr.api_key == "EMPTY",
             },
             "user_config_path": str(cfg_path) if cfg_path is not None else None,
         }
 
     def update_llm_settings(self, req: UpdateSettingsRequest) -> dict:
         new_llm, preset_id = self._resolve_llm_endpoint(req)
+        new_asr, asr_preset_id, is_local_asr = self._resolve_asr_endpoint(req)
         with self._lock:
-            self._settings = Settings(profile=self._settings.profile, asr=self._settings.asr, llm=new_llm)
+            prev_asr = self._settings.asr
+            self._settings = Settings(profile=self._settings.profile, asr=new_asr, llm=new_llm)
             self._current_preset = preset_id
-            reconfig = getattr(self._llm_client, "reconfigure", None)
-            if callable(reconfig):
-                reconfig(new_llm)
+            self._current_asr_preset = asr_preset_id
+            reconfig_llm = getattr(self._llm_client, "reconfigure", None)
+            if callable(reconfig_llm):
+                reconfig_llm(new_llm)
+            reconfig_asr = getattr(self._asr_client, "reconfigure", None)
+            if new_asr != prev_asr and callable(reconfig_asr):
+                reconfig_asr(new_asr)
             cfg_path = self._user_config_path
         if cfg_path is not None:
-            save_user_overrides(
-                cfg_path,
-                {
-                    "preset": preset_id,
-                    "llm": {
-                        "base_url": new_llm.base_url,
-                        "model_name": new_llm.model_name,
-                        "api_key": new_llm.api_key,
-                    },
+            payload_data: dict[str, Any] = {
+                "preset": preset_id,
+                "llm": {
+                    "base_url": new_llm.base_url,
+                    "model_name": new_llm.model_name,
+                    "api_key": new_llm.api_key,
                 },
-            )
+                "asr_preset": asr_preset_id,
+            }
+            if not is_local_asr and not _is_local_endpoint(new_asr, asr_preset_id):
+                payload_data["asr"] = {
+                    "base_url": new_asr.base_url,
+                    "model_name": new_asr.model_name,
+                    "api_key": new_asr.api_key,
+                }
+            save_user_overrides(cfg_path, payload_data)
         return {"ok": True, "settings": self.get_settings_view()}
 
     def test_llm_settings(self, req: TestSettingsRequest) -> dict:
@@ -814,6 +956,7 @@ class LessonManager:
             "active_lesson_id": lid,
             "llm_model": settings.llm.model_name,
             "llm_has_key": settings.llm.has_key,
+            "asr_model": settings.asr.model_name,
             "service": svc_health,
             "asr_stats": asr_stats,
         }
@@ -833,6 +976,8 @@ def create_app(
     manager: LessonManager | None = None,
     user_config_path: str | Path | None = None,
     current_preset: str = "",
+    default_asr: Endpoint | None = None,
+    current_asr_preset: str = "",
 ) -> FastAPI:
     """构建带全部 REST + WebSocket + 静态页托管路由的 FastAPI 应用。"""
     if manager is None:
@@ -843,6 +988,8 @@ def create_app(
             store,
             user_config_path=user_config_path,
             current_preset=current_preset,
+            default_asr=default_asr,
+            current_asr_preset=current_asr_preset,
         )
 
     api = FastAPI(title="EchoClass Live Server")
@@ -937,6 +1084,13 @@ def create_app(
     def build_mindmap(lesson_id: str) -> dict:
         try:
             return manager.generate_mindmap(lesson_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="课程不存在") from None
+
+    @api.post("/api/lessons/{lesson_id}/polish")
+    def polish_lesson(lesson_id: str, after_seq: int = 0) -> dict:
+        try:
+            return manager.polish_lesson_segments(lesson_id, after_seq=after_seq)
         except KeyError:
             raise HTTPException(status_code=404, detail="课程不存在") from None
 
