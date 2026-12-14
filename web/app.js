@@ -1437,7 +1437,7 @@ async function startMicCapture() {
     audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true },
   });
   const ctx = new AudioContext();
-  await ctx.audioWorklet.addModule("/audio-processor.js?v=47");
+  await ctx.audioWorklet.addModule("/audio-processor.js?v=48");
   const source = ctx.createMediaStreamSource(stream);
   const worklet = new AudioWorkletNode(ctx, "echoclass-pcm-processor");
   const ws = new WebSocket(wsUrl(`/ws/lessons/${lid}/audio`));
@@ -1564,6 +1564,8 @@ function bindEvents() {
       body: JSON.stringify({ title, glossary, enable_correction: enableCorrection }),
     });
     $("newLessonDrawer").classList.add("hidden");
+    $("inputTitle").value = "";
+    $("inputGlossary").value = "";
     await refreshLessons(res.lesson.lesson_id);
   });
 
