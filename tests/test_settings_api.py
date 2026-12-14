@@ -36,6 +36,7 @@ from app.web import (  # noqa: E402
     LessonManager,
     TestSettingsRequest,
     UpdateSettingsRequest,
+    _is_local_endpoint,
     create_app,
 )
 
@@ -316,6 +317,69 @@ def test_web_settings_api_redaction_hot_reload_and_degraded_recovery() -> None:
             detected = routes[("POST", "/api/settings/detect-local")](DetectLocalRequest())
             assert detected["ok"] is True
             assert detected["recommended"] == "qwen2.5:7b-instruct"
+
+
+def test_local_endpoint_probe_uses_extended_timeout_and_clear_message() -> None:
+    assert _is_local_endpoint(Endpoint("http://127.0.0.1:11434/v1", "qwen2.5:7b-instruct", "EMPTY", None), "ollama") is True
+    assert _is_local_endpoint(Endpoint("http://127.0.0.1:8000/v1", "custom-local", "EMPTY", None), "custom") is True
+    assert _is_local_endpoint(Endpoint("http://[::1]:11434/v1", "m", "EMPTY", None), "") is True
+    assert _is_local_endpoint(Endpoint("https://api.deepseek.com/v1", "deepseek-chat", "sk-123", None), "deepseek") is False
+
+    observed_timeouts: list[tuple[str, float | None]] = []
+
+    class _TimeoutRecordingSDK(_ProbeFakeSDK):
+        def __init__(self, base_url: str, **kwargs) -> None:
+            super().__init__(**kwargs)
+            self._base_url = base_url
+
+        def with_options(self, **kwargs):
+            if "timeout" in kwargs:
+                observed_timeouts.append((self._base_url, kwargs["timeout"]))
+            return self
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        store = LessonStore(tmp_path / "timeout.db")
+        settings = Settings(
+            profile="mixed",
+            llm=Endpoint("http://127.0.0.1:11434/v1", "qwen2.5:7b-instruct", "EMPTY", None),
+            asr=Endpoint("http://127.0.0.1:8000/v1", "paraformer-zh", "EMPTY", None),
+        )
+
+        def sdk_factory(**kwargs):
+            url = kwargs.get("base_url", "")
+            req = httpx.Request("POST", url)
+            if "timeout.local" in url or "11434" in url:
+                return _TimeoutRecordingSDK(url, chat_error=openai.APITimeoutError(request=req))
+            return _TimeoutRecordingSDK(url, chat_error=openai.APITimeoutError(request=req))
+
+        with _fake_openai(sdk_factory):
+            manager = LessonManager(settings, store, user_config_path=tmp_path / "u.json")
+            res_local = manager.test_llm_settings(
+                TestSettingsRequest(
+                    preset="ollama",
+                    base_url="http://127.0.0.1:11434/v1",
+                    model_name="qwen2.5:7b-instruct",
+                    api_key="EMPTY",
+                    keep_existing_key=False,
+                )
+            )
+            assert res_local["ok"] is False
+            assert "冷加载超时" in res_local["message"] and "60s" in res_local["message"]
+            assert any(url.startswith("http://127.0.0.1:11434") and to == 60.0 for url, to in observed_timeouts)
+
+            res_cloud = manager.test_llm_settings(
+                TestSettingsRequest(
+                    preset="custom",
+                    base_url="https://cloud.timeout.invalid/v1",
+                    model_name="m",
+                    api_key="sk-test-1234",
+                    keep_existing_key=False,
+                )
+            )
+            assert res_cloud["ok"] is False
+            assert "请求超时" in res_cloud["message"]
+            assert any("cloud.timeout.invalid" in url and to == 15.0 for url, to in observed_timeouts)
 
 
 def main() -> int:

@@ -136,6 +136,72 @@ def test_mindmap_module_has_no_forbidden_literals() -> None:
     assert "import openai" not in text
 
 
+def test_previous_mindmap_preserves_dropped_branches_without_duplicating_renamed() -> None:
+    prev = {
+        "title": "定积分性质与积分技巧",
+        "branches": [
+            {
+                "label": "三角函数积分技巧",
+                "kind": "concept",
+                "summary": "利用和差化积与倍角公式处理三角积分。",
+                "start_ts": 0.0,
+                "end_ts": 20.0,
+                "children": [{"label": "两角和差公式的应用", "start_ts": 2.0, "end_ts": 15.0, "children": []}],
+            },
+            {
+                "label": "分部积分法处理三角乘积",
+                "kind": "theorem",
+                "summary": "根据幂次奇偶性选择拆分凑微分或恒等变形。",
+                "start_ts": 22.0,
+                "end_ts": 50.0,
+                "children": [{"label": "n为奇数时拆出tan x凑微分", "start_ts": 24.0, "end_ts": 45.0, "children": []}],
+            },
+        ],
+    }
+    segs = [
+        {"start_ts": 0.0, "end_ts": 20.0, "text": "我们先看三角函数的两角和差公式以及积化和差例题。"},
+        {"start_ts": 22.0, "end_ts": 50.0, "text": "接下来用分部积分法讨论tan的n次方的奇偶次幂情形。"},
+        {"start_ts": 52.0, "end_ts": 80.0, "text": "最后看换元积分法把e的x次方设为u进行化简。"},
+    ]
+    prompt_input = compose_mindmap_input("定积分技巧", segs, previous_mindmap=prev)
+    assert "PREVIOUS_MINDMAP:" in prompt_input
+    assert "三角函数积分技巧" in prompt_input
+    assert "两角和差公式的应用" in prompt_input
+
+    class _IncrementalClient:
+        def chat_json(self, system_prompt: str, user_content: str, opts=None) -> dict:
+            assert "PREVIOUS_MINDMAP:" in user_content
+            return {
+                "title": "定积分性质与积分技巧",
+                "branches": [
+                    {
+                        "label": "分部积分法计算幂函数",
+                        "kind": "theorem",
+                        "summary": "按奇偶次幂分情况凑微分。",
+                        "start_ts": 22.0,
+                        "end_ts": 48.0,
+                        "children": [{"label": "奇数次幂拆分凑微分", "start_ts": 24.0, "end_ts": 44.0}],
+                    },
+                    {
+                        "label": "换元积分法处理指数结构",
+                        "kind": "formula",
+                        "summary": "令u等于e的x次方转化为有理函数积分。",
+                        "start_ts": 52.0,
+                        "end_ts": 80.0,
+                        "children": [{"label": "换元后注意积分限同步变换", "start_ts": 55.0, "end_ts": 78.0}],
+                    },
+                ],
+            }
+
+    res = generate_mindmap(_IncrementalClient(), "定积分技巧", segs, previous_mindmap=prev)
+    assert res.ok is True and res.data is not None
+    labels = [br["label"] for br in res.data["branches"]]
+    assert len(labels) == 3, f"应保留被漏掉的第1分支且不重复合并改名微调的第2分支，实际 {labels}"
+    assert labels[0] == "三角函数积分技巧"
+    assert labels[1] == "分部积分法计算幂函数"
+    assert labels[2] == "换元积分法处理指数结构"
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

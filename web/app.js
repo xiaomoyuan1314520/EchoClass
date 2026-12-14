@@ -56,7 +56,8 @@ const state = {
   mindmapBusy: false,
   mindmapSeenIds: new Set(),
   mindmapZoom: 1,
-  mindmapCountdown: 10,
+  mindmapUserZoomed: false,
+  mindmapCountdown: 20,
   mindmapDirty: false,
   mindmapLastSig: "",
   mindmapNodeCount: 0,
@@ -680,7 +681,7 @@ function renderMindmap({ force = false, replay = false } = {}) {
     if (exportBtn) exportBtn.disabled = true;
     const msg = state.mindmapBusy
       ? "正在通读整课内容并提炼逻辑思维导图，请稍候…"
-      : "开始录音或导入 WAV 后，AI 将结合整课语义每 10 秒自动提炼逻辑思维导图（也可随时点击「AI 生成导图」手动整理）。";
+      : "开始录音或导入 WAV 后，AI 将结合整课语义每 20 秒自动提炼逻辑思维导图（也可随时点击「AI 生成导图」手动整理）。";
     canvas.innerHTML = `<div class="empty-state">${msg}</div>`;
     updateMindmapBadge();
     return;
@@ -791,7 +792,9 @@ function renderMindmap({ force = false, replay = false } = {}) {
   if (exportBtn) exportBtn.disabled = false;
   updateMindmapBadge();
 
-  if (latestNewNode) {
+  if (!state.mindmapUserZoomed) {
+    fitMindmapZoom();
+  } else if (latestNewNode) {
     const vp = $("mindmapViewport");
     if (vp) {
       const targetBottom = latestNewNode.y * state.mindmapZoom + latestNewNode.h;
@@ -817,8 +820,13 @@ function fitMindmapZoom() {
   const svg = $("mindmapSvg");
   if (!vp || !svg) return;
   const bw = Number(svg.dataset.baseW || 600);
-  const fit = Math.min(1.15, Math.max(0.55, (vp.clientWidth - 24) / Math.max(1, bw)));
+  const bh = Number(svg.dataset.baseH || 400);
+  const fitW = (vp.clientWidth - 24) / Math.max(1, bw);
+  const fitH = (vp.clientHeight - 24) / Math.max(1, bh);
+  const fit = Math.min(1.15, Math.max(0.45, Math.min(fitW, fitH)));
   applyMindmapZoom(fit);
+  vp.scrollTop = 0;
+  vp.scrollLeft = 0;
 }
 
 function exportMindmapSvg() {
@@ -855,7 +863,7 @@ function tickMindmapSchedule() {
   if (!state.currentLesson || state.currentLesson.status !== "live") return;
   state.mindmapCountdown -= 1;
   if (state.mindmapCountdown <= 0) {
-    state.mindmapCountdown = 10;
+    state.mindmapCountdown = 20;
     if (state.mindmapDirty && !state.mindmapBusy && state.segmentsBySeq.size >= 2) {
       state.mindmapDirty = false;
       requestAiMindmap({ silent: true });
@@ -1257,7 +1265,8 @@ async function refreshLessons(selectId = null) {
     state.mindmapSeenIds.clear();
     state.mindmapLastSig = "";
     state.mindmapDirty = false;
-    state.mindmapCountdown = 10;
+    state.mindmapUserZoomed = false;
+    state.mindmapCountdown = 20;
     if (state.streamWs) { state.streamWs.close(); state.streamWs = null; }
     renderBanners();
     renderSubtitles();
@@ -1304,7 +1313,8 @@ async function loadLessonDetail(lessonId) {
   state.mindmapSeenIds.clear();
   state.mindmapLastSig = "";
   state.mindmapDirty = false;
-  state.mindmapCountdown = 10;
+  state.mindmapUserZoomed = false;
+  state.mindmapCountdown = 20;
   mergeViewSegments(state.windowViews, detail.segments || []);
 
   renderBanners();
@@ -1354,7 +1364,7 @@ function connectStreamWs(lessonId) {
       state.windowViews = msg.window_views || [];
       mergeViewSegments(state.windowViews, msg.segments || []);
       state.mindmapDirty = false;
-      state.mindmapCountdown = 10;
+      state.mindmapCountdown = 20;
       renderBanners();
       renderSubtitles();
       renderNotes();
@@ -1367,7 +1377,7 @@ function connectStreamWs(lessonId) {
     } else if (msg.type === "window") {
       state.windowViews.push(msg.view);
       mergeViewSegments([msg.view]);
-      state.mindmapCountdown = 10;
+      state.mindmapCountdown = 20;
       renderBanners();
       renderSubtitles();
       renderNotes();
@@ -1381,7 +1391,7 @@ function connectStreamWs(lessonId) {
     } else if (msg.type === "mindmap" && msg.mindmap) {
       state.mindmapCache = msg.mindmap;
       state.mindmapDirty = false;
-      state.mindmapCountdown = 10;
+      state.mindmapCountdown = 20;
       renderNotes();
       renderMindmap({ force: true });
     } else if (msg.type === "status") {
@@ -1424,7 +1434,7 @@ async function startMicCapture() {
   }
   const lid = await ensureActiveLesson();
   const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true },
   });
   const ctx = new AudioContext();
   await ctx.audioWorklet.addModule("/audio-processor.js");
@@ -1705,13 +1715,22 @@ function bindEvents() {
   }
 
   if ($("btnMmZoomOut")) {
-    $("btnMmZoomOut").addEventListener("click", () => applyMindmapZoom(state.mindmapZoom - 0.15));
+    $("btnMmZoomOut").addEventListener("click", () => {
+      state.mindmapUserZoomed = true;
+      applyMindmapZoom(state.mindmapZoom - 0.15);
+    });
   }
   if ($("btnMmZoomIn")) {
-    $("btnMmZoomIn").addEventListener("click", () => applyMindmapZoom(state.mindmapZoom + 0.15));
+    $("btnMmZoomIn").addEventListener("click", () => {
+      state.mindmapUserZoomed = true;
+      applyMindmapZoom(state.mindmapZoom + 0.15);
+    });
   }
   if ($("btnMmFit")) {
-    $("btnMmFit").addEventListener("click", () => fitMindmapZoom());
+    $("btnMmFit").addEventListener("click", () => {
+      state.mindmapUserZoomed = false;
+      fitMindmapZoom();
+    });
   }
   if ($("btnMmReplay")) {
     $("btnMmReplay").addEventListener("click", () => renderMindmap({ force: true, replay: true }));
@@ -1719,7 +1738,7 @@ function bindEvents() {
   if ($("btnMmRefresh")) {
     $("btnMmRefresh").addEventListener("click", () => {
       state.mindmapDirty = false;
-      state.mindmapCountdown = 10;
+      state.mindmapCountdown = 20;
       requestAiMindmap({ silent: false });
     });
   }

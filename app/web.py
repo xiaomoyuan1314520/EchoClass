@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import tempfile
 import threading
@@ -13,6 +14,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable, Iterable
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
@@ -91,7 +93,26 @@ def _endpoint_key_hint(label: str, endpoint: Endpoint) -> str | None:
 
 
 def _default_vad_config() -> VadConfig:
-    return VadConfig(min_chunk=1.2, max_chunk=6.0, silence_run=0.45, adaptive=True)
+    return VadConfig(min_chunk=2.4, max_chunk=8.0, silence_run=0.75, adaptive=True)
+
+
+def _is_local_endpoint(endpoint: Endpoint, preset_id: str = "") -> bool:
+    clean_url = endpoint.base_url.strip().rstrip("/")
+    clean_preset = str(preset_id or "").strip()
+    for preset in load_presets():
+        if preset.get("local") is not True:
+            continue
+        p_id = str(preset.get("id") or "").strip()
+        p_url = str(preset.get("base_url") or "").strip().rstrip("/")
+        if (clean_preset and clean_preset == p_id) or (p_url and clean_url == p_url):
+            return True
+    host = (urlparse(clean_url).hostname or "").strip()
+    if not host:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 class LessonManager:
@@ -372,12 +393,14 @@ class LessonManager:
                 return {"ok": True, "reason": "busy", "message": "导图正在生成中", "mindmap": cached}
             self._mindmap_inflight.add(lesson_id)
         try:
+            prev_data = cached.get("data") if isinstance(cached, dict) else None
             res = mindmap_mod.generate_mindmap(
                 self._llm_client,
                 lesson["title"],
                 segments,
                 notes=notes,
                 glossary=lesson.get("glossary") or (),
+                previous_mindmap=prev_data,
             )
             if res.ok and res.data is not None:
                 saved = self._store.save_mindmap(lesson_id, res.data, res.segment_count)
@@ -679,12 +702,14 @@ class LessonManager:
 
     def test_llm_settings(self, req: TestSettingsRequest) -> dict:
         try:
-            endpoint, _ = self._resolve_llm_endpoint(req)
+            endpoint, preset_id = self._resolve_llm_endpoint(req)
         except ValueError as exc:
             return {"ok": False, "message": str(exc)}
-        probe_client = OpenAIClient(endpoint, timeout=12.0)
+        is_local = _is_local_endpoint(endpoint, preset_id)
+        probe_timeout = 60.0 if is_local else 15.0
+        probe_client = OpenAIClient(endpoint, timeout=probe_timeout)
         try:
-            res = probe_client.probe_connection(timeout_sec=12.0)
+            res = probe_client.probe_connection(timeout_sec=probe_timeout)
             return {
                 "ok": True,
                 "latency_ms": res["latency_ms"],
@@ -694,7 +719,18 @@ class LessonManager:
         except DegradedMode as exc:
             return {"ok": False, "message": exc.user_message}
         except ApiError as exc:
-            detail = f"HTTP {exc.status}" if exc.status else "网络连接失败或超时"
+            if exc.status:
+                detail = f"HTTP {exc.status}"
+            else:
+                msg_lower = str(exc).lower()
+                if "timeout" in msg_lower or "timed out" in msg_lower:
+                    detail = (
+                        "本机模型冷加载超时（已等待 60s），请稍后重试或确认本机显存/内存充足"
+                        if is_local
+                        else "请求超时，请检查网络或接口地址"
+                    )
+                else:
+                    detail = "网络连接失败或超时"
             return {"ok": False, "message": f"连接失败：{detail}"}
 
     def detect_local_llm(self, base_url: str | None = None) -> dict:

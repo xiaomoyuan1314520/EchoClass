@@ -1,7 +1,10 @@
 /**
  * AudioWorkletProcessor: 将浏览器麦克风 float32 流（常见 48kHz / 44.1kHz）
- * 实时线性重采样为 16kHz / 16-bit signed LE / 单声道 PCM，每 200ms (3200 samples)
+ * 实时降采样为 16kHz / 16-bit signed LE / 单声道 PCM，每 200ms (3200 samples)
  * 向主线程投递一段 PCM ArrayBuffer 及音量 RMS。
+ *
+ * 降采样（sampleRate > 16kHz）使用区间加权均值（盒式抗混叠低通），
+ * 避免点抽样线性插值导致的清辅音/高频混叠失真，并跨回调无缝衔接。
  */
 class EchoClassPcmProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -13,6 +16,16 @@ class EchoClassPcmProcessor extends AudioWorkletProcessor {
     this.srcIndex = 0.0;
     this.lastSample = 0.0;
     this.hasLast = false;
+    this.accSum = 0.0;
+    this.accWeight = 0.0;
+  }
+
+  _pushSample(val) {
+    const clamped = Math.max(-1, Math.min(1, val));
+    this.outBuffer[this.outIndex++] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+    if (this.outIndex >= this.targetBatchSamples) {
+      this._flushBatch();
+    }
   }
 
   process(inputs) {
@@ -41,6 +54,30 @@ class EchoClassPcmProcessor extends AudioWorkletProcessor {
     }
 
     const ratio = sampleRate / this.targetRate;
+    if (ratio > 1.0) {
+      for (let i = 0; i < len; i++) {
+        let rem = 1.0;
+        const sample = mono[i];
+        while (rem > 1e-9) {
+          const need = ratio - this.accWeight;
+          if (rem >= need - 1e-9) {
+            const take = Math.min(rem, need);
+            this.accSum += sample * take;
+            this.accWeight += take;
+            this._pushSample(this.accSum / Math.max(1e-9, this.accWeight));
+            this.accSum = 0.0;
+            this.accWeight = 0.0;
+            rem -= take;
+          } else {
+            this.accSum += sample * rem;
+            this.accWeight += rem;
+            rem = 0.0;
+          }
+        }
+      }
+      return true;
+    }
+
     if (!this.hasLast) {
       this.lastSample = mono[0];
       this.hasLast = true;
@@ -51,18 +88,8 @@ class EchoClassPcmProcessor extends AudioWorkletProcessor {
       const frac = this.srcIndex - idx0;
       const s0 = idx0 < 0 ? this.lastSample : mono[idx0];
       const idx1 = idx0 + 1;
-      let val;
-      if (idx1 < len) {
-        val = s0 + (mono[idx1] - s0) * frac;
-      } else {
-        val = s0;
-      }
-      const clamped = Math.max(-1, Math.min(1, val));
-      this.outBuffer[this.outIndex++] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
-
-      if (this.outIndex >= this.targetBatchSamples) {
-        this._flushBatch();
-      }
+      const val = idx1 < len ? s0 + (mono[idx1] - s0) * frac : s0;
+      this._pushSample(val);
       this.srcIndex += ratio;
     }
 
