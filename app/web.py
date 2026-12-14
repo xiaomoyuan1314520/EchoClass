@@ -1187,7 +1187,10 @@ def create_app(
         if static_path.exists():
             @api.get("/")
             def index_page() -> FileResponse:
-                return FileResponse(static_path / "index.html")
+                return FileResponse(
+                    static_path / "index.html",
+                    headers={"Cache-Control": "no-store"},
+                )
 
             api.mount("/", StaticFiles(directory=str(static_path), html=True), name="web")
 

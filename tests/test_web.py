@@ -493,6 +493,18 @@ def test_polish_endpoint_preserves_raw_text_and_survives_upsert() -> None:
             unsub()
 
 
+def test_index_page_sets_no_store_cache_control() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = LessonStore(Path(tmp) / "static.db")
+        manager = LessonManager(_make_settings(), store)
+        web_dir = Path(__file__).resolve().parent.parent / "web"
+        app = create_app(_make_settings(), manager=manager, static_dir=web_dir)
+        routes = _route_map(app)
+        resp = routes[("GET", "/")]()
+        assert "no-store" in (resp.headers.get("Cache-Control") or "")
+        assert Path(resp.path).name == "index.html"
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
