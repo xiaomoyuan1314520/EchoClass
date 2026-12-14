@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from . import anki, pipeline
 from . import mindmap as mindmap_mod
 from .audio_source import AudioSource, VadConfig
-from .client import ApiError, DegradedMode, OpenAIClient, build_clients
+from .client import ApiError, ChatOptions, DegradedMode, OpenAIClient, build_clients
 from .metrics import MetricsRecorder
 from .scheduler import WINDOW_CHAR_BUDGET, WINDOW_SECONDS
 from .settings import Endpoint, Settings, load_presets, mask_api_key, save_user_overrides
@@ -60,6 +60,10 @@ class TestSettingsRequest(BaseModel):
 
 class DetectLocalRequest(BaseModel):
     base_url: str | None = Field(default=None, max_length=300)
+
+
+class SuggestGlossaryRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=80)
 
 
 def parse_glossary(raw: list[str] | str | None) -> list[str]:
@@ -759,6 +763,35 @@ class LessonManager:
             "message": f"检测到 {len(models)} 个本机可用模型" if models else "本机服务在线，但尚未拉取可用模型",
         }
 
+    def suggest_glossary(self, title: str) -> dict:
+        clean_title = str(title or "").strip()
+        if not clean_title:
+            return {"ok": False, "terms": [], "glossary_text": "", "message": "请先输入课程名称"}
+        system_prompt = (
+            "你是课堂专业术语表生成助手。根据给定课程题目，列出老师课堂上最常口述且语音识别容易听错的 "
+            "8~16 个专业术语、定理名或核心符号。必须只输出纯 JSON 对象："
+            '{"terms": ["术语1", "术语2"]}，每条不超过 16 字，禁止输出解释。'
+        )
+        opts = ChatOptions(temperature=0.2, max_tokens=400, timeout_sec=15.0, max_retries=1, json_mode=True)
+        try:
+            raw = self._llm_client.chat_json(system_prompt, f"课程名称：{clean_title}", opts)
+        except DegradedMode as exc:
+            return {"ok": False, "terms": [], "glossary_text": "", "message": exc.user_message}
+        except (ApiError, ValueError, TypeError):
+            return {"ok": False, "terms": [], "glossary_text": "", "message": "自动生成术语失败，请稍后重试或手动填写"}
+        raw_terms = raw.get("terms") if isinstance(raw, dict) else None
+        if not isinstance(raw_terms, list):
+            return {"ok": False, "terms": [], "glossary_text": "", "message": "模型返回格式异常，请稍后重试或手动填写"}
+        terms = [t for t in parse_glossary("\n".join(str(x) for x in raw_terms)) if len(t) <= 24][:18]
+        if not terms:
+            return {"ok": False, "terms": [], "glossary_text": "", "message": "未生成有效术语，请换个更具体的课名或手动填写"}
+        return {
+            "ok": True,
+            "terms": terms,
+            "glossary_text": "|".join(terms),
+            "message": f"已根据课名生成 {len(terms)} 个专业术语",
+        }
+
     def healthz(self) -> dict:
         with self._lock:
             settings = self._settings
@@ -837,6 +870,10 @@ def create_app(
     @api.post("/api/settings/detect-local")
     def detect_local(body: DetectLocalRequest | None = None) -> dict:
         return manager.detect_local_llm(body.base_url if body is not None else None)
+
+    @api.post("/api/glossary/suggest")
+    def suggest_glossary(body: SuggestGlossaryRequest) -> dict:
+        return manager.suggest_glossary(body.title)
 
     @api.get("/metrics")
     def metrics() -> Response:

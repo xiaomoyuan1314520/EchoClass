@@ -12,10 +12,18 @@ sys.path.insert(0, str(ROOT))
 
 from app import validators  # noqa: E402
 from app.asr import ASRStats, Segment  # noqa: E402
+from app.client import DegradedMode  # noqa: E402
 from app.metrics import MetricsRecorder  # noqa: E402
 from app.settings import Endpoint, Settings  # noqa: E402
 from app.store import LessonStore  # noqa: E402
-from app.web import AskQuestionRequest, CreateLessonRequest, LessonManager, create_app, parse_glossary  # noqa: E402
+from app.web import (  # noqa: E402
+    AskQuestionRequest,
+    CreateLessonRequest,
+    LessonManager,
+    SuggestGlossaryRequest,
+    create_app,
+    parse_glossary,
+)
 
 FIX = ROOT / "tests" / "fixtures"
 
@@ -422,6 +430,34 @@ def test_mindmap_endpoint_caches_and_deletes_cleanly() -> None:
             assert store.get_mindmap(lid) is None
         finally:
             unsub()
+
+
+def test_suggest_glossary_returns_deduped_terms_and_degrades_without_key() -> None:
+    class _GlossaryLLM:
+        def chat_json(self, system_prompt: str, user_content: str, opts=None) -> dict:
+            assert "定积分" in user_content
+            return {
+                "terms": ["定积分", "牛顿-莱布尼茨公式", "定积分", "原函数|被积函数", " ", "x" * 30],
+            }
+
+    class _DegradedLLM:
+        def chat_json(self, system_prompt: str, user_content: str, opts=None) -> dict:
+            raise DegradedMode("缺少测试 API Key")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = LessonStore(Path(tmp) / "glossary.db")
+        manager_ok = LessonManager(_make_settings(), store, llm_client=_GlossaryLLM(), asr_client=_GlossaryLLM())
+        routes_ok = _route_map(create_app(_make_settings(), manager=manager_ok))
+        res_ok = routes_ok[("POST", "/api/glossary/suggest")](SuggestGlossaryRequest(title="定积分与微积分基本定理"))
+        assert res_ok["ok"] is True
+        assert res_ok["terms"] == ["定积分", "牛顿-莱布尼茨公式", "原函数", "被积函数"]
+        assert res_ok["glossary_text"] == "定积分|牛顿-莱布尼茨公式|原函数|被积函数"
+
+        manager_deg = LessonManager(_make_settings(llm_key=""), store, llm_client=_DegradedLLM(), asr_client=_DegradedLLM())
+        routes_deg = _route_map(create_app(_make_settings(llm_key=""), manager=manager_deg))
+        res_deg = routes_deg[("POST", "/api/glossary/suggest")](SuggestGlossaryRequest(title="定积分"))
+        assert res_deg["ok"] is False
+        assert "缺少测试 API Key" in res_deg["message"]
 
 
 def main() -> int:

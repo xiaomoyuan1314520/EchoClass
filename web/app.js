@@ -50,7 +50,7 @@ const state = {
   audioCtx: null,
   micStream: null,
   workletNode: null,
-  wavAbort: false,
+  captureMode: null, // null | "mic" | "system"
   cardPollTimer: null,
   mindmapCache: null,
   mindmapBusy: false,
@@ -192,7 +192,7 @@ function renderSubtitles() {
   if ($("mTabSegCount")) $("mTabSegCount").textContent = String(segs.length);
   const el = $("subtitleList");
   if (!segs.length) {
-    el.innerHTML = '<div class="empty-state">新建或选择一个课程后，点击「开始上课（麦克风）」或「导入 WAV 试跑」即可开始实时转写与语义重构。</div>';
+    el.innerHTML = '<div class="empty-state">新建或选择一个课程后，点击「开始上课（麦克风）」或「系统内录（网课）」即可开始实时转写与语义重构。</div>';
     return;
   }
   const showDisplay = state.subtitleMode === "display";
@@ -681,7 +681,7 @@ function renderMindmap({ force = false, replay = false } = {}) {
     if (exportBtn) exportBtn.disabled = true;
     const msg = state.mindmapBusy
       ? "正在通读整课内容并提炼逻辑思维导图，请稍候…"
-      : "开始录音或导入 WAV 后，AI 将结合整课语义每 20 秒自动提炼逻辑思维导图（也可随时点击「AI 生成导图」手动整理）。";
+      : "开始录音或系统内录后，AI 将结合整课语义每 20 秒自动提炼逻辑思维导图（也可随时点击「AI 生成导图」手动整理）。";
     canvas.innerHTML = `<div class="empty-state">${msg}</div>`;
     updateMindmapBadge();
     return;
@@ -1337,12 +1337,18 @@ async function loadLessonDetail(lessonId) {
 function updateControlButtons() {
   const hasLesson = Boolean(state.currentLessonId);
   const isLive = state.currentLesson && state.currentLesson.status === "live";
-  const isRecording = Boolean(state.audioWs && state.audioWs.readyState === WebSocket.OPEN);
+  const wsOpen = Boolean(state.audioWs && state.audioWs.readyState === WebSocket.OPEN);
+  const isMic = wsOpen && state.captureMode === "mic";
+  const isSys = wsOpen && state.captureMode === "system";
   $("btnStopLesson").disabled = !isLive;
   $("btnDeleteLesson").disabled = !hasLesson;
   $("btnReconstruct").disabled = !hasLesson;
   if ($("btnClearQa")) $("btnClearQa").disabled = !hasLesson;
-  $("btnStartMic").textContent = isRecording ? "暂停麦克风" : "开始上课（麦克风）";
+  $("btnStartMic").textContent = isMic ? "暂停麦克风" : "开始上课（麦克风）";
+  if ($("btnStartSystem")) {
+    $("btnStartSystem").textContent = isSys ? "停止系统内录" : "系统内录（网课）";
+    $("btnStartSystem").className = isSys ? "btn-primary" : "btn-outline";
+  }
 }
 
 function connectStreamWs(lessonId) {
@@ -1424,33 +1430,37 @@ async function ensureActiveLesson() {
   return res.lesson.lesson_id;
 }
 
-async function startMicCapture() {
-  if (state.audioWs && state.audioWs.readyState === WebSocket.OPEN) {
-    stopAudioCapture();
-    return;
-  }
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    throw new Error("当前浏览器不支持麦克风采集，请使用最新版 Chrome / Edge 通过本机地址打开工作台。");
-  }
-  const lid = await ensureActiveLesson();
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true },
-  });
+async function startAudioStreamCapture(stream, mode, lessonId) {
   const ctx = new AudioContext();
-  await ctx.audioWorklet.addModule("/audio-processor.js?v=48");
-  const source = ctx.createMediaStreamSource(stream);
+  if (ctx.state === "suspended") {
+    await ctx.resume();
+  }
+  await ctx.audioWorklet.addModule("/audio-processor.js?v=51");
+  const audioOnly = new MediaStream(stream.getAudioTracks());
+  const source = ctx.createMediaStreamSource(audioOnly);
   const worklet = new AudioWorkletNode(ctx, "echoclass-pcm-processor");
-  const ws = new WebSocket(wsUrl(`/ws/lessons/${lid}/audio`));
+  const ws = new WebSocket(wsUrl(`/ws/lessons/${lessonId}/audio`));
   ws.binaryType = "arraybuffer";
+
+  stream.getTracks().forEach((track) => {
+    track.addEventListener("ended", () => {
+      if (state.micStream === stream) {
+        stopAudioCapture();
+      }
+    });
+  });
 
   ws.onopen = () => {
     $("wsBadge").className = "pill pill-ok";
-    $("wsBadge").textContent = "麦克风推流中";
+    $("wsBadge").textContent = mode === "system" ? "系统内录推流中" : "麦克风推流中";
     updateControlButtons();
   };
   ws.onclose = () => {
-    $("micLevelBar").style.width = "0%";
-    updateControlButtons();
+    if (state.audioWs === ws) {
+      state.captureMode = null;
+      $("micLevelBar").style.width = "0%";
+      updateControlButtons();
+    }
   };
   worklet.port.onmessage = (ev) => {
     const { pcm, rms } = ev.data;
@@ -1465,63 +1475,66 @@ async function startMicCapture() {
   state.micStream = stream;
   state.workletNode = worklet;
   state.audioWs = ws;
+  state.captureMode = mode;
+}
+
+async function startMicCapture() {
+  if (state.audioWs && state.audioWs.readyState === WebSocket.OPEN) {
+    const wasMic = state.captureMode === "mic";
+    stopAudioCapture();
+    if (wasMic) return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    throw new Error("当前浏览器不支持麦克风采集，请使用最新版 Chrome / Edge 通过本机地址打开工作台。");
+  }
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true },
+  });
+  try {
+    const lid = await ensureActiveLesson();
+    await startAudioStreamCapture(stream, "mic", lid);
+  } catch (err) {
+    stream.getTracks().forEach((t) => t.stop());
+    throw err;
+  }
+}
+
+async function startSystemAudioCapture() {
+  if (state.audioWs && state.audioWs.readyState === WebSocket.OPEN) {
+    const wasSys = state.captureMode === "system";
+    stopAudioCapture();
+    if (wasSys) return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+    throw new Error("当前浏览器不支持系统内录，请使用最新版 Chrome / Edge 打开工作台。");
+  }
+  // 必须在用户点击手势内立即发起共享请求，避免浏览器判定用户激活失效
+  const stream = await navigator.mediaDevices.getDisplayMedia({
+    video: true,
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    systemAudio: "include",
+  });
+  if (!stream.getAudioTracks().length) {
+    stream.getTracks().forEach((t) => t.stop());
+    throw new Error("未检测到系统音频轨！请在共享弹窗勾选左下角「同时分享系统音频」（选整个屏幕）或「同时分享标签页音频」（选网课标签页）后再试。");
+  }
+  try {
+    const lid = await ensureActiveLesson();
+    await startAudioStreamCapture(stream, "system", lid);
+  } catch (err) {
+    stream.getTracks().forEach((t) => t.stop());
+    throw err;
+  }
 }
 
 function stopAudioCapture() {
-  state.wavAbort = true;
+  state.captureMode = null;
   if (state.workletNode) { state.workletNode.disconnect(); state.workletNode = null; }
   if (state.micStream) { state.micStream.getTracks().forEach((t) => t.stop()); state.micStream = null; }
   if (state.audioCtx) { state.audioCtx.close(); state.audioCtx = null; }
   if (state.audioWs) { state.audioWs.close(); state.audioWs = null; }
   $("micLevelBar").style.width = "0%";
   updateControlButtons();
-}
-
-async function streamWavFile(file) {
-  const lid = await ensureActiveLesson();
-  stopAudioCapture();
-  state.wavAbort = false;
-  const buf = await file.arrayBuffer();
-  const ctx = new OfflineAudioContext(1, 1, 16000);
-  const decoded = await ctx.decodeAudioData(buf);
-  // 重采样到 16kHz mono
-  const targetLen = Math.ceil(decoded.duration * 16000);
-  const resampler = new OfflineAudioContext(1, targetLen, 16000);
-  const src = resampler.createBufferSource();
-  src.buffer = decoded;
-  src.connect(resampler.destination);
-  src.start(0);
-  const rendered = await resampler.startRendering();
-  const samples = rendered.getChannelData(0);
-
-  const ws = new WebSocket(wsUrl(`/ws/lessons/${lid}/audio`));
-  ws.binaryType = "arraybuffer";
-  state.audioWs = ws;
-  await new Promise((resolve, reject) => {
-    ws.onopen = resolve;
-    ws.onerror = reject;
-  });
-  $("wsBadge").className = "pill pill-ok";
-  $("wsBadge").textContent = "WAV 模拟推流中";
-
-  const frameSize = 3200; // 200ms
-  for (let off = 0; off < samples.length && !state.wavAbort; off += frameSize) {
-    const count = Math.min(frameSize, samples.length - off);
-    const out = new Int16Array(count);
-    let sq = 0;
-    for (let i = 0; i < count; i++) {
-      const s = Math.max(-1, Math.min(1, samples[off + i]));
-      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-      sq += s * s;
-    }
-    const rms = Math.sqrt(sq / Math.max(1, count));
-    $("micLevelBar").style.width = `${Math.min(100, Math.round(rms * 360))}%`;
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(out.buffer);
-    }
-    await new Promise((r) => setTimeout(r, 120));
-  }
-  stopAudioCapture();
 }
 
 function startCardPolling(lessonId) {
@@ -1555,6 +1568,39 @@ function bindEvents() {
   $("btnCancelNew").addEventListener("click", () => {
     $("newLessonDrawer").classList.add("hidden");
   });
+  if ($("btnSuggestGlossary")) {
+    $("btnSuggestGlossary").addEventListener("click", async () => {
+      const title = $("inputTitle").value.trim();
+      if (!title) {
+        alert("请先在左侧填写课程名称，再按课名生成术语。");
+        $("inputTitle").focus();
+        return;
+      }
+      const btn = $("btnSuggestGlossary");
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "生成中…";
+      try {
+        const res = await apiJson("/api/glossary/suggest", {
+          method: "POST",
+          body: JSON.stringify({ title }),
+        });
+        if (res && res.ok && res.glossary_text) {
+          $("inputGlossary").value = res.glossary_text;
+          btn.textContent = `已生成 ${res.terms.length} 词`;
+          setTimeout(() => { btn.textContent = origText; }, 1800);
+        } else {
+          alert((res && res.message) || "生成术语失败，请手动填写。");
+          btn.textContent = origText;
+        }
+      } catch (err) {
+        alert(`生成术语失败：${err.message}`);
+        btn.textContent = origText;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
   $("btnCreateOnly").addEventListener("click", async () => {
     const title = $("inputTitle").value.trim() || "实时课堂";
     const glossary = $("inputGlossary").value;
@@ -1617,17 +1663,19 @@ function bindEvents() {
   $("btnStartMic").addEventListener("click", () => {
     startMicCapture().catch((err) => alert(`无法启动麦克风：${err.message}`));
   });
+  if ($("btnStartSystem")) {
+    $("btnStartSystem").addEventListener("click", () => {
+      startSystemAudioCapture().catch((err) => {
+        if (err && (err.name === "AbortError" || err.name === "NotAllowedError")) return;
+        alert(`无法启动系统内录：${err.message}`);
+      });
+    });
+  }
   $("btnStopLesson").addEventListener("click", async () => {
     stopAudioCapture();
     if (!state.currentLessonId) return;
     await apiJson(`/api/lessons/${state.currentLessonId}/stop`, { method: "POST" });
     await refreshLessons(state.currentLessonId);
-  });
-  $("wavFileInput").addEventListener("change", (ev) => {
-    const file = ev.target.files && ev.target.files[0];
-    if (!file) return;
-    streamWavFile(file).catch((err) => alert(`WAV 推流失败：${err.message}`));
-    ev.target.value = "";
   });
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {

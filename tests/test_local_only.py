@@ -39,6 +39,10 @@ def test_frontend_has_no_phone_sync_but_keeps_narrow_layout() -> None:
         assert marker not in html, f"index.html 仍残留手机同屏标记: {marker}"
     assert "/api/lan-info" not in js, "app.js 仍在请求已下线的 /api/lan-info"
     assert 'id="mobileTabBar"' in html, "窄窗口三页签布局应保留"
+    assert 'id="btnStartSystem"' in html, "工作台应保留系统内录按钮"
+    assert 'id="btnSuggestGlossary"' in html, "工作台应保留按课名生成术语按钮"
+    assert 'id="wavFileInput"' not in html, "已移除前端导入 WAV 试跑入口"
+    assert "getDisplayMedia" in js, "app.js 应支持浏览器系统内录"
     assert not (web_dir / "manifest.json").exists()
 
 

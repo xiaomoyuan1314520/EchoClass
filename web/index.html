@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#0b5fff" />
   <title>EchoClass · 听障学生课堂实时语义重构工作台</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=51" />
 </head>
 <body>
   <header class="topbar">
@@ -35,11 +35,8 @@
 
       <div class="session-actions">
         <button type="button" id="btnStartMic" class="btn-primary">开始上课（麦克风）</button>
+        <button type="button" id="btnStartSystem" class="btn-outline" title="直接无损采集电脑系统或网课标签页声音（无需麦克风，需在弹窗勾选「分享音频」）">系统内录（网课）</button>
         <button type="button" id="btnStopLesson" class="btn-danger" disabled>停止下课</button>
-        <label class="btn-outline file-label" title="无需麦克风，直接导入本地 WAV 语音模拟课堂推流">
-          导入 WAV 试跑
-          <input type="file" id="wavFileInput" accept="audio/wav,.wav" hidden />
-        </label>
       </div>
 
       <div class="telemetry-bar" aria-live="polite">
@@ -56,11 +53,14 @@
       <div class="drawer-grid">
         <div>
           <label for="inputTitle">课程名称</label>
-          <input id="inputTitle" type="text" value="" maxlength="60" placeholder="例如：高数 · 定积分性质与积分技巧" />
+          <input id="inputTitle" type="text" value="" maxlength="60" placeholder="输入本节课名称（如：定积分、线性代数、大学物理）" />
         </div>
         <div>
-          <label for="inputGlossary">本课术语表 GLOSSARY（换行、逗号或 | 分隔，同步热词与纠错）</label>
-          <textarea id="inputGlossary" rows="2" placeholder="可选：按本节课填写专业术语，用 | 或逗号分隔（如：定积分|分部积分法|换元积分法）；留空则不使用热词"></textarea>
+          <div class="label-inline">
+            <label for="inputGlossary">本课术语表 GLOSSARY（| 或逗号分隔，可留空）</label>
+            <button type="button" id="btnSuggestGlossary" class="btn-link">✨ 按课名生成术语</button>
+          </div>
+          <textarea id="inputGlossary" rows="2" placeholder="默认留空；可手动填写并用 | 或逗号分隔，或点上方「按课名生成术语」自动填入"></textarea>
         </div>
         <div class="drawer-side">
           <label class="checkbox-row">
@@ -94,7 +94,7 @@
           </div>
           <div id="subtitleScroll" class="scroll-area">
             <div id="subtitleList" class="subtitle-list">
-              <div class="empty-state">新建或选择一个课程后，点击「开始上课（麦克风）」或「导入 WAV 试跑」即可开始实时转写与语义重构。</div>
+              <div class="empty-state">新建或选择一个课程后，点击「开始上课（麦克风）」或「系统内录（网课）」即可开始实时转写与语义重构。</div>
             </div>
           </div>
           <button type="button" id="btnJumpLatest" class="jump-latest hidden">↓ 回到最新字幕</button>
@@ -137,7 +137,7 @@
           </div>
           <div id="mindmapViewport" class="mindmap-viewport">
             <div id="mindmapCanvas" class="mindmap-canvas">
-              <div class="empty-state">开始录音或导入 WAV 后，AI 将结合整课语义每 10 秒自动提炼逻辑思维导图（也可随时点击「AI 生成导图」手动整理）。</div>
+              <div class="empty-state">开始录音或系统内录后，AI 将结合整课语义每 20 秒自动提炼逻辑思维导图（也可随时点击「AI 生成导图」手动整理）。</div>
             </div>
           </div>
           <div class="mindmap-footer">
@@ -222,6 +222,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=48"></script>
+  <script type="module" src="/app.js?v=51"></script>
 </body>
 </html>

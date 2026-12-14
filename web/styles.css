@@ -117,7 +117,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   font-size: 0.85em;
 }
 
-button, .file-label {
+button {
   border-radius: 8px;
   padding: 6px 14px;
   border: 1px solid var(--border);
@@ -200,6 +200,21 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 @media (max-width: 900px) { .drawer-grid { grid-template-columns: 1fr; } }
 
 .drawer-grid label { display: block; font-size: 0.8em; color: var(--muted); margin-bottom: 4px; }
+.label-inline { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.label-inline label { margin-bottom: 0; }
+.btn-link {
+  padding: 2px 8px;
+  font-size: 0.78em;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  font-weight: 600;
+}
+.btn-link:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
 .drawer-grid input[type="text"], .drawer-grid textarea {
   width: 100%;
   padding: 7px 10px;
