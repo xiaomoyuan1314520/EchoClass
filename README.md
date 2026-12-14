@@ -66,6 +66,25 @@ EchoClass/
    - 运行全部 25 组自动化契约与单元测试：`python tests/run_all.py`；
    - 一键启动桌面工作台：`python scripts/desktop_app.py`（默认仅监听 `127.0.0.1`）。
 
+## 软硬件环境、依赖版本、安装步骤与模型获取
+
+- **软硬件环境**：Windows 10/11 64 位（源码运行亦支持 Linux / macOS），x86_64 CPU，建议 ≥ 8 GB 内存、可用磁盘空间 ≥ 3 GB；**无需独立 GPU**（本地 FunASR ONNX 推理全程在 CPU 运行，0 MiB 显存占用）；现代浏览器（Chrome / Edge）。
+- **核心依赖版本**：
+  - Python `>=3.10`（当前开发与打包验证版本：`Python 3.14.7`）
+  - 核心契约与网关依赖（[requirements.txt](requirements.txt)）：`openai>=1.40,<2`、`jsonschema>=4.20,<5`、`jieba>=0.42,<1`、`genanki>=0.13,<1`、`prometheus_client>=0.20,<1`、`pypinyin>=0.51,<1`
+  - 本地 ASR 与 Web 网关依赖（[requirements-asr.txt](requirements-asr.txt)）：`funasr-onnx>=0.3.2,<1`、`onnxruntime>=1.20,<2`、`modelscope>=1.20,<2`、`numpy>=1.26,<3`、`fastapi>=0.115,<1`、`uvicorn>=0.30,<1`、`jiwer>=4.0,<5`
+  - 桌面打包依赖（仅重新构建 `.exe` 时需要）：`pyinstaller>=6.10,<7`
+- **安装步骤**：
+  ```bash
+  pip install -r requirements.txt
+  pip install -r requirements-asr.txt   # 启用本地 FunASR 与完整工作台时安装
+  ```
+  离线环境可先在联网机执行 `pip download -r requirements.txt -r requirements-asr.txt -d wheelhouse`，再在离线环境执行 `pip install --no-index --find-links wheelhouse -r requirements.txt -r requirements-asr.txt`。
+- **公共模型版本与获取方式**：
+  - 语音识别模型：`iic/speech_paraformer-large-contextual_asr_nat-zh-cn-16k-common-vocab8404-onnx`（ModelScope `master` 分支 ONNX 量化版，支持课程热词偏置）
+  - 标点恢复模型：`damo/punc_ct-transformer_zh-cn-common-vocab272727-onnx`（ModelScope `master` 分支 ONNX 量化版）
+  - 获取方式：Windows 离线发行包 `EchoClass-win64.zip` 已内置上述模型至 `models/asr` 与 `models/punc` 目录，解压即用；源码模式首次启动时由 `modelscope` 自动拉取并缓存至本机。大语言模型通过标准 OpenAI 兼容协议接入，用户在界面填写自备 API Key 或连接本机 Ollama（仓库不内置任何密钥）。
+
 ## 迁移约定（交付阶段只改配置）
 
 | | dev | dcu |
