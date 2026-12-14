@@ -337,6 +337,9 @@ class FunASRBackend:
         del language, beam_size  # Paraformer 非自回归解码无需 beam_size
         if audio.size == 0:
             return ""
+        rms = float(np.sqrt(np.mean(np.square(audio, dtype=np.float64))))
+        if rms < 0.003:
+            return ""
         merged_hotwords = _merge_hotwords(self._hotwords_list, hotwords)
         asr_hotwords = _filter_funasr_hotwords(merged_hotwords)
         res = self._asr(audio, hotwords=asr_hotwords)

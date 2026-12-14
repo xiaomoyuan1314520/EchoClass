@@ -325,6 +325,44 @@ def test_custom_vad_fn_overrides_builtin() -> None:
         src.close()
 
 
+def test_vad_skips_pure_silence_and_keeps_preroll() -> None:
+    import wave
+    from app.audio_source import AudioSource, VadConfig
+
+    now = [0.0]
+    silent = b"\x00\x00" * 3200  # 200ms @ 16kHz
+    loud = b"\x00\x10" * 3200
+    src = AudioSource(
+        clock=lambda: now[0],
+        vad=VadConfig(min_chunk=0.4, max_chunk=4.0, silence_run=0.4, adaptive=True),
+    )
+    try:
+        chunks = []
+        # 持续 10 秒纯静音不应触发 max_chunk 空转切块，flush 也应返回空
+        for _ in range(50):
+            chunks.extend(src.push(silent))
+            now[0] += 0.2
+        assert chunks == [], f"纯静音期间不应产出任何音频块，实际 {len(chunks)}"
+        assert src.flush() == []
+
+        # 补一帧前导静音（10.0s），人声从 10.2s 开始：应包含该 0.2s 预卷（start_ts ≈ 10.0s）
+        chunks.extend(src.push(silent))
+        now[0] += 0.2
+        chunks.extend(src.push(loud))
+        now[0] += 0.2
+        chunks.extend(src.push(loud))
+        now[0] += 0.2
+        for _ in range(3):
+            chunks.extend(src.push(silent))
+            now[0] += 0.2
+        assert len(chunks) == 1
+        assert abs(chunks[0].start_ts - 10.0) < 1e-6, f"应保留 1 帧前导预卷，实际 start={chunks[0].start_ts}"
+        with wave.open(str(chunks[0].wav_path), "rb") as w:
+            assert w.getnframes() > 6400
+    finally:
+        src.close()
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

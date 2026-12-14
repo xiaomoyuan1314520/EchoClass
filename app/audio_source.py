@@ -67,6 +67,8 @@ class AudioSource:
         self._seq = 0
         self._noise_floor: float | None = None
         self._frames_seen = 0
+        self._has_speech = False
+        self._pre_roll = b""
         self._tmp = tempfile.TemporaryDirectory(prefix="echoclass_pcm_")
         self._dir = Path(self._tmp.name)
         self._sample_rate = vad.sample_rate if vad else DEFAULT_SAMPLE_RATE
@@ -132,10 +134,23 @@ class AudioSource:
             return []
         now = self._now()
         frame_end = now + self._frame_duration(frame)
-        if self._chunk_start is None:
+        silent = self._is_silence(frame) if is_silence is None else bool(is_silence)
+
+        if self._vad is not None and not self._has_speech:
+            if silent:
+                # 保留最近 1 帧静音作为人声前导预卷，不计入空白时长、不空转送检
+                self._pre_roll = bytes(frame)
+                return []
+            self._has_speech = True
+            if self._pre_roll:
+                self._chunk_start = max(0.0, now - self._frame_duration(self._pre_roll))
+                self._buffer.extend(self._pre_roll)
+                self._pre_roll = b""
+            else:
+                self._chunk_start = now
+        elif self._chunk_start is None:
             self._chunk_start = now
 
-        silent = self._is_silence(frame) if is_silence is None else bool(is_silence)
         if silent:
             if self._silence_start is None:
                 self._silence_start = now
@@ -162,6 +177,12 @@ class AudioSource:
         return [self._emit(end_ts)]
 
     def flush(self) -> list[AudioChunk]:
+        if self._vad is not None and not self._has_speech:
+            self._buffer.clear()
+            self._pre_roll = b""
+            self._chunk_start = None
+            self._silence_start = None
+            return []
         if not self._buffer:
             return []
         return [self._emit(self._now() + self._frame_duration(bytes(self._buffer)))]
@@ -171,6 +192,8 @@ class AudioSource:
         self._buffer.clear()
         self._chunk_start = None
         self._silence_start = None
+        self._has_speech = False
+        self._pre_roll = b""
 
     def _emit(self, end_ts: float) -> AudioChunk:
         self._seq += 1
@@ -192,6 +215,8 @@ class AudioSource:
         self._buffer.clear()
         self._chunk_start = None
         self._silence_start = None
+        self._has_speech = False
+        self._pre_roll = b""
         return chunk
 
     def close(self) -> None:

@@ -1437,7 +1437,7 @@ async function startMicCapture() {
     audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true },
   });
   const ctx = new AudioContext();
-  await ctx.audioWorklet.addModule("/audio-processor.js");
+  await ctx.audioWorklet.addModule("/audio-processor.js?v=47");
   const source = ctx.createMediaStreamSource(stream);
   const worklet = new AudioWorkletNode(ctx, "echoclass-pcm-processor");
   const ws = new WebSocket(wsUrl(`/ws/lessons/${lid}/audio`));
