@@ -46,8 +46,11 @@ EchoClass/
 │   ├─ store.py                 SQLite WAL 课程持久化、整课合并与短切片合并
 │   └─ web.py                   FastAPI REST + WebSocket 实时网关
 ├─ docs/
-│   ├─ 作品说明书.md             第三赛道预赛《作品说明书》完整文档
-│   └─ GitLab提交说明.md         学校 GitLab 仓库简介、LFS 推送与最终提交 Issue 模板
+│   ├─ 作品说明书.md                    第三赛道预赛《作品说明书》（Markdown 原稿）
+│   ├─ 作品说明书-DCU2026-036-EchoClass.docx  可直接打印签名的 Word 版《作品说明书》
+│   ├─ 报名表-tool-036-DCU2026-036.docx       校赛官方报名表（含 Markdown 原稿）
+│   ├─ GitLab提交说明.md                学校 GitLab 仓库简介、LFS 推送与最终提交 Issue 模板
+│   └─ images/                          高数/英语课堂实测运行截图
 ├─ scripts/                     ASR 服务（含远场高通与响度归一化）、桌面启动器与 PyInstaller 打包脚本
 ├─ web/                         零构建听障无障碍前端工作台（三栏布局 + 移动端自适应）
 ├─ examples/                    前端静态预览最小样例（viewer.html + 示例 JSON）
@@ -163,7 +166,7 @@ ECHOCLASS_PROFILE=dev python scripts/smoke_live.py --live
 - **warnings**：语义级、机器判不准（是否真的没编造、难度是否贴切、coverage=full 是否成立、
   汉字重合率偏高…）→ 只记录，交给灰度比对或人工抽检。
 
-## 交给 Code Buddy 的待实现清单
+## 核心模块演进与实现记录
 
 1. ~~**ASR 流**：把麦克风/PCM 切块送 `OpenAIClient.transcribe_chunk`，维护带时间戳的 segment 队列；
    注意 30 秒滚动窗口的推进与跨窗口去重（提示词已声明"本窗口不跨窗去重"，去重应在上游做）。~~
